@@ -1,0 +1,25 @@
+{
+  "name": "Oído Atento",
+  "short_name": "Oído Atento",
+  "description": "Asistente de accesibilidad que transforma sonidos importantes en alertas visuales.",
+  "lang": "es-PE",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b1b2b",
+  "theme_color": "#0b1b2b",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

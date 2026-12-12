@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="es" data-tema="oscuro" data-fuente="normal">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1b2b">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon-192.png">
+<title>Oído Atento</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-ear" viewBox="0 0 24 24"><path d="M7 9a5 5 0 1 1 10 0c0 2.5-2 3.5-3 5s-.5 4-3 4-3-1.5-3-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M10 9a2 2 0 0 1 4 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-sos" viewBox="0 0 24 24"><path d="M12 3 2 21h20z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 10v5M12 18h.01" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+</svg>
+
+<div id="error" role="alert"></div>
+<div id="pantalla"></div>
+
+<div id="app" hidden>
+  <header class="top">
+    <svg class="ico"><use href="#i-ear"/></svg>
+    <h1>Oído Atento</h1>
+    <span id="chGemma" class="chip no">Gemma</span><span id="chGemini" class="chip no">Gemini</span>
+  </header>
+  <main>
+    <section class="tab" id="t-escuchar">
+      <p class="saludo" id="saludo"></p>
+      <div class="orbe-wrap">
+        <button id="btnIniciar" class="orbe" aria-pressed="false"><svg class="ico grande"><use href="#i-ear"/></svg><span id="txtOrbe">Empezar a escuchar</span></button>
+        <div id="nivel"><i></i></div>
+        <div class="fila centro"><span id="txtEstado">Detenido</span><span id="txtCuota" class="ayuda"></span></div>
+      </div>
+      <div class="card">
+        <div class="segmento" role="group" aria-label="Modo">
+          <button class="seg" id="mAlertas" aria-pressed="true">Alertas</button>
+          <button class="seg" id="mConv" aria-pressed="false">Conversación</button>
+        </div>
+        <div class="fila" style="margin-top:12px">
+          <button class="sec" id="btnCamCtx" aria-pressed="false">Cámara de contexto: apagada</button>
+        </div>
+        <video id="vidEsc" class="cam mini" playsinline muted hidden></video>
+        <label class="campo">Sensibilidad <input id="sens" type="range" min="1" max="5" value="3"></label>
+      </div>
+      <div class="card" id="cardConv" hidden>
+        <h2>Subtítulos en vivo</h2>
+        <div id="conv" class="caja subt" aria-live="polite">Empieza a escuchar. La transcripción usa Gemini.</div>
+        <div class="fila" style="margin-top:10px"><button id="btnResumir" class="sec">Resumir</button><button id="btnLimpiar" class="sec">Limpiar</button></div>
+        <div id="resumen" class="resultado" hidden></div>
+      </div>
+      <div class="card"><h2>Lo último que sonó</h2><ul id="recientes" class="lista"></ul></div>
+    </section>
+
+    <section class="tab" id="t-ver" hidden>
+      <div class="card">
+        <h2>Mira y explica</h2>
+        <p class="ayuda">Apunta la cámara a un letrero, una pantalla o una escena. La app explica lo que ve y lee el texto.</p>
+        <video id="vidVer" class="cam" playsinline muted hidden></video>
+        <input id="archivo" type="file" accept="image/*" capture="environment" hidden>
+        <div class="fila" style="margin-top:10px">
+          <button id="btnCamVer" class="sec">Encender cámara</button>
+          <button id="btnExplicar">Explicar lo que veo</button>
+        </div>
+        <input id="preguntaVer" type="text" class="ancho" placeholder="Pregunta opcional: ¿qué dice el cartel?" aria-label="Pregunta sobre la imagen">
+        <div id="resVer" class="resultado" hidden></div>
+      </div>
+    </section>
+
+    <section class="tab" id="t-hablar" hidden>
+      <div class="card">
+        <h2>Hablar con otra persona</h2>
+        <p class="ayuda">Escribe y la app lo dice en voz alta, o muéstrale la pantalla en letras grandes.</p>
+        <textarea id="textoHablar" placeholder="Escribe aquí lo que quieres decir" aria-label="Texto para decir"></textarea>
+        <div class="fila" style="margin-top:10px"><button id="btnHablar">Decir en voz alta</button><button id="btnGrande" class="sec">Mostrar en grande</button></div>
+        <div class="frases" id="frases"></div>
+      </div>
+    </section>
+
+    <section class="tab" id="t-dia" hidden>
+      <div class="card">
+        <h2>Tu día</h2>
+        <div class="stats" id="stats"></div>
+        <div class="filtros" id="filtros" role="group" aria-label="Filtrar por tipo"></div>
+        <ul id="historial" class="lista alta"></ul>
+        <div class="fila" style="margin-top:10px"><button id="btnInforme">Informe con IA</button><button id="btnBorrarHist" class="sec">Borrar historial</button></div>
+        <div id="informe" class="resultado" hidden></div>
+      </div>
+      <div class="card"><h2>Pregúntale a la app</h2>
+        <div id="chat" class="caja" aria-live="polite"><p class="ayuda">Ej.: «¿Qué sonó en los últimos minutos?»</p></div>
+        <div class="fila" style="margin-top:10px"><input id="pregunta" type="text" class="crece" placeholder="Escribe tu pregunta" aria-label="Pregunta"><button id="btnPreguntar">Preguntar</button></div>
+      </div>
+    </section>
+
+    <section class="tab" id="t-perfil" hidden>
+      <div class="card">
+        <div class="avatar-fila"><div class="avatar" id="avatar">?</div><div><h2 id="pNombre" style="margin:0"></h2><p class="ayuda" style="margin:0">Perfil guardado solo en este celular</p></div></div>
+        <label class="campo">Tu nombre (te avisa si alguien lo dice) <input id="nombre" type="text" autocomplete="off"></label>
+      </div>
+      <div class="card"><h2>Apariencia</h2>
+        <p class="ayuda">Tema</p>
+        <div class="segmento" role="group" aria-label="Tema" id="segTema">
+          <button class="seg" data-tema="auto">Automático</button><button class="seg" data-tema="claro">Claro</button><button class="seg" data-tema="oscuro">Oscuro</button><button class="seg" data-tema="contraste">Contraste</button>
+        </div>
+        <p class="ayuda" style="margin-top:12px">Tamaño de letra</p>
+        <div class="segmento" role="group" aria-label="Tamaño de letra" id="segFuente">
+          <button class="seg" data-fuente="normal">Normal</button><button class="seg" data-fuente="grande">Grande</button><button class="seg" data-fuente="enorme">Enorme</button>
+        </div>
+      </div>
+      <div class="card"><h2>Idioma</h2>
+        <p class="ayuda">Cambia el idioma de los controles principales de la aplicación. La transcripción y las respuestas de IA pueden conservar el idioma del contenido original.</p>
+        <label class="campo" for="idiomaApp">Idioma de la aplicación
+          <select id="idiomaApp">
+            <option value="es">Español</option>
+            <option value="en">English</option>
+            <option value="qu">Runasimi (quechua, versión beta)</option>
+          </select>
+        </label>
+      </div>
+      <div class="card"><h2>Aprende a usar Oído Atento</h2>
+        <p class="ayuda">Recorre una guía breve para conocer las funciones principales y cómo utilizarlas.</p>
+        <button class="sec" id="btnTutorial">Ver tutorial interactivo</button>
+      </div>
+      <div class="card"><h2>Motor de IA</h2>
+        <div class="segmento" role="group" aria-label="Motor de IA" id="segMotor">
+          <button class="seg" data-motor="auto">Gemma primero</button><button class="seg" data-motor="gemini">Solo Gemini</button><button class="seg" data-motor="gemma">Solo Gemma</button>
+        </div>
+        <p class="ayuda" style="margin-top:10px">Gemma primero: tus sonidos guardados, luego Gemma decide en tu equipo y Gemini escucha el audio solo cuando Gemma duda o hay voz. Sin internet, responde Gemma.</p>
+      </div>
+      <div class="card"><h2>Contactos de confianza</h2>
+        <p class="ayuda">Para el botón «Pedir ayuda». Se guardan solo en este celular y nada se envía sin que tú lo revises.</p>
+        <ul id="listaContactos" class="lista"></ul>
+        <div class="fila" style="margin-top:10px">
+          <input id="cNombre" type="text" class="crece" placeholder="Nombre" aria-label="Nombre del contacto">
+          <input id="cTel" type="tel" inputmode="numeric" maxlength="11" placeholder="999 999 999" aria-label="Celular de 9 dígitos">
+          <button id="btnAddContacto">Agregar</button>
+        </div>
+      </div>
+      <div class="card"><h2>Mis sonidos</h2>
+        <p class="ayuda">Enséñale un sonido de tu casa. Se reconoce al instante, sin internet y sin IA. Primero pulsa «Empezar a escuchar».</p>
+        <div class="fila">
+          <input id="nuevoNombre" type="text" class="crece" placeholder="Ej.: timbre de mi casa" aria-label="Nombre del sonido">
+          <select id="nuevoCat" aria-label="Categoría"><option value="llamado">Llamado</option><option value="peligro">Peligro</option><option value="casa">Casa</option><option value="calle">Calle</option></select>
+          <button id="btnEnsenar">Grabar 3 s</button>
+        </div>
+        <ul id="misSonidos" class="lista" style="margin-top:10px"></ul>
+      </div>
+      <div class="card"><h2>Probar sin micrófono</h2>
+        <div class="fila">
+          <button class="sec" data-sim="llamado|Timbre de la puerta|Tocan el timbre">Timbre</button>
+          <button class="sec" data-sim="calle|Bocina de combi|Bocina insistente afuera">Bocina</button>
+          <button class="sec" data-sim="peligro|Alarma|Suena una alarma">Alarma</button>
+          <button class="sec" data-sim="llamado|Te llaman por tu nombre|Alguien dijo tu nombre">Te llaman</button>
+        </div>
+      </div>
+      <div class="card"><h2>Cuenta</h2>
+        <div class="fila"><button class="sec" id="btnRepetirIntro">Repetir configuración</button><button class="sec peligro" id="btnSalir">Cerrar sesión y borrar datos</button></div>
+      </div>
+      <p class="aviso">El volumen y las medidas se calculan en el celular. A Gemma solo llegan medidas numéricas y, si activas la cámara, una foto reducida; a Gemini, el clip corto y la foto. Es una ayuda: no garantiza detectar todo sonido ni sustituye detectores de humo o gas. El celular puede dejar de oír si bloqueas la pantalla.</p>
+    </section>
+  </main>
+
+  <button id="btnSOS" class="sos" aria-label="Pedir ayuda"><svg class="ico"><use href="#i-sos"/></svg><span>Pedir ayuda</span></button>
+
+  <nav role="tablist" aria-label="Secciones">
+    <button role="tab" data-tab="escuchar" aria-selected="true"><svg class="ico"><use href="#i-ear"/></svg>Escuchar</button>
+    <button role="tab" data-tab="ver" aria-selected="false"><svg class="ico"><use href="#i-eye"/></svg>Ver</button>
+    <button role="tab" data-tab="hablar" aria-selected="false"><svg class="ico"><use href="#i-chat"/></svg>Hablar</button>
+    <button role="tab" data-tab="dia" aria-selected="false"><svg class="ico"><use href="#i-list"/></svg>Tu día</button>
+    <button role="tab" data-tab="perfil" aria-selected="false"><svg class="ico"><use href="#i-user"/></svg>Perfil</button>
+  </nav>
+</div>
+
+<div id="alerta" class="ov" role="alertdialog" aria-live="assertive" aria-label="Alerta de sonido"><div class="gran"></div><div class="peq"></div></div>
+<div id="grande" class="ov" role="dialog" aria-label="Texto grande"><div class="gran"></div></div>
+<div id="hoja" class="hoja" hidden role="dialog" aria-modal="true" aria-label="Pedir ayuda"><div class="hoja-in"></div></div>
+<div id="tutorial" class="modal-tutorial" hidden role="dialog" aria-modal="true" aria-labelledby="tutTitulo">
+  <div class="tutorial-box">
+    <div class="tutorial-top"><span id="tutPaso">GUÍA RÁPIDA</span><button type="button" class="tutorial-x" id="tutCerrar" aria-label="Cerrar tutorial">×</button></div>
+    <div class="tutorial-icon" id="tutIcono">👂</div>
+    <h2 id="tutTitulo">Bienvenido a Oído Atento</h2>
+    <p id="tutTexto"></p>
+    <div class="tutorial-dots" id="tutPuntos"></div>
+    <div class="tutorial-actions"><button type="button" class="sec" id="tutAtras">Anterior</button><button type="button" id="tutSiguiente">Siguiente</button></div>
+  </div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

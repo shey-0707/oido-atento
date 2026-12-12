@@ -1,0 +1,378 @@
+"""Oído Atento v4: Gemma local primero, Gemini confirma y escucha.
+
+- Gemma (Ollama) decide primero: recibe las medidas acústicas del clip y, si hay,
+  una foto de la cámara. No oye audio.
+- Gemini escucha el clip cuando Gemma duda, cuando hay voz (nombre, transcripción)
+  o cuando Gemma no responde.
+- Modos: auto (Gemma primero), gemini (solo Gemini), gemma (solo Gemma).
+"""
+import base64
+import json
+import os
+import re
+import time
+from collections import deque
+from pathlib import Path
+from typing import Optional
+
+import httpx
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+BASE = Path(__file__).parent
+
+
+def _cargar_env():
+    f = BASE / ".env"
+    if f.exists():
+        for linea in f.read_text(encoding="utf-8").splitlines():
+            if "=" in linea and not linea.strip().startswith("#"):
+                k, v = linea.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip())
+
+
+_cargar_env()
+MODELO = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+URL_GEMINI = f"https://generativelanguage.googleapis.com/v1beta/models/{MODELO}:generateContent"
+OLLAMA = os.getenv("OLLAMA_URL", "http://localhost:11434")
+GEMMA = os.getenv("GEMMA_MODEL", "gemma3:4b")
+LIMITE_POR_MIN = int(os.getenv("LIMITE_POR_MIN", "12"))
+_llamadas = deque()
+_intentos = deque()
+
+
+def _codigo():
+    """Código de acceso opcional (ACCESS_CODE en .env). Protege la cuota de Gemini si compartes el túnel."""
+    return os.getenv("ACCESS_CODE", "").strip()
+
+
+def exigir_codigo(x_access_code: str = Header(default="")):
+    c = _codigo()
+    if not c:
+        return
+    ahora = time.time()
+    while _intentos and ahora - _intentos[0] > 60:
+        _intentos.popleft()
+    if len(_intentos) >= 20:
+        raise HTTPException(429, "Demasiados intentos. Espera un minuto.")
+    if x_access_code != c:
+        _intentos.append(ahora)
+        raise HTTPException(401, "Código de acceso incorrecto.")
+
+
+app = FastAPI(title="Oído Atento", dependencies=[])
+CATEGORIAS = ["peligro", "llamado", "casa", "calle", "voz", "otro"]
+
+PROMPT_ALERTA = """Eres el oído de una persona sorda en Perú. Escucha el clip de audio y responde SOLO con JSON.
+Decide qué sonido predomina y si la persona necesita enterarse ahora.
+Categorías: peligro (alarma, sirena, grito de auxilio, vidrio roto), llamado (timbre, golpes en la puerta, alguien la llama o dice su nombre, celular sonando), casa (hervidor, microondas, lavadora, bebé llorando, agua corriendo), calle (bocina de auto o combi, moto, cobrador gritando la ruta), voz (conversación sin llamarla), otro.
+"importante" es true para peligro y llamado, y para casa o calle solo si parece requerir atención. Ruido de fondo, música suave o silencio: importante=false.
+Nombre de la persona: "{nombre}". Si alguien lo dice, categoria="llamado" y nombre_detectado=true.
+Si no estás seguro, pon confianza baja y no inventes. No afirmes que algo es seguro.
+Si además hay una foto del entorno, úsala para confirmar o descartar (por ejemplo, un camión retrocediendo o alguien tocando la puerta) y descríbelo en "contexto_visual" en pocas palabras; si no hay foto o no aporta, déjalo vacío.
+Formato: {{"sonido": "nombre corto", "categoria": "...", "importante": true|false, "mensaje": "aviso de máximo 8 palabras", "nombre_detectado": true|false, "confianza": "alta|media|baja", "contexto_visual": ""}}"""
+
+PROMPT_GEMMA_ALERTA = """Eres el oído de una persona sorda en Perú. NO tienes el audio: solo estas medidas acústicas de un clip, calculadas en su dispositivo.
+Medidas: {medidas}
+Guía: alarmas y timbres suelen ser tonos agudos (>1500 Hz) con pulsos repetidos; bocinas, tonos medios sostenidos o con pocos pulsos; golpes en puerta, pulsos graves breves; voz, energía en 100 a 3000 Hz sin pulsos regulares.
+Con medidas tan limitadas, tu confianza NUNCA es "alta". Si las medidas no permiten decidir, sonido="Sonido fuerte sin identificar", categoria="otro" e importante=true si el nivel es alto (puede ser algo que ella deba revisar).
+Usa tu mejor estimación sin inventar detalles que las medidas no sustentan. Si hay una foto, úsala para confirmar o descartar y descríbela en "contexto_visual" en pocas palabras (vacío si no aporta). Responde SOLO con JSON:
+{{"sonido": "nombre corto", "categoria": "peligro|llamado|casa|calle|voz|otro", "importante": true|false, "mensaje": "aviso de máximo 8 palabras", "nombre_detectado": false, "confianza": "media|baja", "contexto_visual": ""}}"""
+
+PROMPT_TRANSCRIBIR = """Transcribe en español lo que se dice en el audio, tal cual, con puntuación. Si hay varias personas, sepáralas con "Persona 1:", "Persona 2:" cuando puedas. Si no hay voz clara, devuelve texto vacío. No inventes. Responde SOLO con JSON: {"texto": "..."}"""
+
+PROMPT_VER = """Eres los ojos y oídos de una persona sorda en Perú. Mira la foto y responde SOLO con JSON.
+Dime qué ocurre que a ella le importe: personas que parecen hablarle o llamarla, luces de emergencia, pantallas o letreros, avisos, el entorno en general. Si hay texto legible (carteles, rutas de bus, avisos), cópialo tal cual. No inventes lo que no se ve ni afirmes que algo es seguro.
+{pregunta}
+Formato: {{"descripcion": "máximo 3 frases cortas", "texto_visible": "texto leído o vacío", "alerta": true|false}}"""
+
+PROMPT_RESUMEN = """Resume en español, en 3 a 5 viñetas cortas, esta conversación transcrita para una persona sorda. Termina con "Pendientes:" si se le pidió algo a ella. No agregues datos que no estén en el texto. Responde SOLO con JSON: {{"resumen": "..."}}
+
+Conversación:
+{texto}"""
+
+PROMPT_INFORME = """Eres el asistente de una persona sorda en Perú. Con SOLO este registro de sonidos que detectó la app, escribe un informe corto en español.
+Registro (más reciente al final): {eventos}
+Responde SOLO con JSON: {{"resumen": "2 a 3 frases sobre qué pasó", "destacados": ["hasta 3 cosas que ella debería saber o revisar"], "patron": "una observación útil si hay repetición (por ejemplo, la bocina sonó varias veces) o vacío"}}
+No inventes nada que no esté en el registro y no digas que algo es seguro."""
+
+PROMPT_PREGUNTA = """Eres el asistente de una persona sorda. Responde su pregunta en español, en máximo 3 frases, usando SOLO este registro de lo que escuchó la app. Si la respuesta no está en el registro, di que no lo sabes. No digas que algo es seguro.
+Registro de sonidos (más reciente al final): {eventos}
+Conversación transcrita: {conversacion}
+Pregunta: {pregunta}
+Responde SOLO con JSON: {{"respuesta": "..."}}"""
+
+
+class Clip(BaseModel):
+    audio_b64: str
+    mime: str = "audio/wav"
+    nombre: str = ""
+    motor: str = "auto"
+    medidas: Optional[dict] = None
+    imagen_b64: Optional[str] = None
+
+
+class Foto(BaseModel):
+    imagen_b64: str
+    pregunta: str = ""
+    motor: str = "auto"
+
+
+class Texto(BaseModel):
+    texto: str
+    motor: str = "auto"
+
+
+class Informe(BaseModel):
+    eventos: list = []
+    motor: str = "auto"
+
+
+class Pregunta(BaseModel):
+    pregunta: str
+    eventos: list = []
+    conversacion: str = ""
+    motor: str = "auto"
+
+
+def _limpiar_json(texto):
+    return json.loads(re.sub(r"^```(?:json)?|```$", "", texto.strip(), flags=re.M).strip())
+
+
+def _controlar_limite():
+    ahora = time.time()
+    while _llamadas and ahora - _llamadas[0] > 60:
+        _llamadas.popleft()
+    if len(_llamadas) >= LIMITE_POR_MIN:
+        raise HTTPException(429, "Muchas consultas seguidas a Gemini. Espera unos segundos.")
+    _llamadas.append(ahora)
+
+
+def _gemini(partes):
+    clave = os.getenv("GEMINI_API_KEY", "")
+    if not clave:
+        raise HTTPException(503, "Falta GEMINI_API_KEY en el archivo .env")
+    _controlar_limite()
+    cuerpo = {"contents": [{"parts": partes}],
+              "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}}
+    try:
+        r = httpx.post(URL_GEMINI, json=cuerpo, headers={"x-goog-api-key": clave}, timeout=30)
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"No se pudo contactar a Gemini ({type(e).__name__})")
+    if r.status_code == 429:
+        raise HTTPException(429, "Gemini alcanzó su límite gratuito.")
+    if r.status_code != 200:
+        raise HTTPException(502, f"Gemini respondió {r.status_code}: {r.text[:160]}")
+    try:
+        return _limpiar_json(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+    except (KeyError, IndexError, ValueError):
+        raise HTTPException(502, "Gemini devolvió una respuesta ilegible.")
+
+
+def _gemma(prompt, imagen_b64=None):
+    msg = {"role": "user", "content": prompt}
+    if imagen_b64:
+        msg["images"] = [imagen_b64]
+    try:
+        r = httpx.post(f"{OLLAMA}/api/chat", timeout=90, json={
+            "model": GEMMA, "stream": False, "format": "json",
+            "options": {"temperature": 0.2},
+            "messages": [msg]})
+    except httpx.HTTPError:
+        raise HTTPException(503, "Gemma local no responde. ¿Está abierto Ollama?")
+    if r.status_code != 200:
+        raise HTTPException(503, f"Ollama respondió {r.status_code}. ¿Descargaste el modelo {GEMMA}?")
+    try:
+        return _limpiar_json(r.json()["message"]["content"])
+    except (KeyError, ValueError):
+        raise HTTPException(502, "Gemma devolvió una respuesta ilegible.")
+
+
+def _con_respaldo(motor, usar_gemini, usar_gemma):
+    """Ejecuta según el motor elegido; en 'auto' Gemma va primero y Gemini es el respaldo."""
+    if motor == "gemma":
+        return usar_gemma(), "gemma"
+    if motor == "gemini":
+        return usar_gemini(), "gemini"
+    try:
+        return usar_gemma(), "gemma"
+    except HTTPException as e_gemma:
+        try:
+            return usar_gemini(), "gemini"
+        except HTTPException as e_gemini:
+            raise HTTPException(503, f"{e_gemma.detail} | {e_gemini.detail}")
+
+
+def _parte_audio(clip: Clip):
+    if len(clip.audio_b64) > 2_000_000:
+        raise HTTPException(413, "El clip es demasiado largo.")
+    try:
+        base64.b64decode(clip.audio_b64, validate=True)
+    except ValueError:
+        raise HTTPException(400, "Audio inválido.")
+    return {"inline_data": {"mime_type": clip.mime, "data": clip.audio_b64}}
+
+
+def _validar_imagen(b64):
+    if len(b64) > 1_500_000:
+        raise HTTPException(413, "La foto es demasiado grande.")
+    try:
+        base64.b64decode(b64, validate=True)
+    except ValueError:
+        raise HTTPException(400, "Foto inválida.")
+    return b64
+
+
+def _norm_alerta(r, motor):
+    cat = r.get("categoria")
+    conf = r.get("confianza", "media")
+    if motor == "gemma" and conf == "alta":
+        conf = "media"
+    return {"sonido": str(r.get("sonido", "Sonido"))[:60],
+            "categoria": cat if cat in CATEGORIAS else "otro",
+            "importante": bool(r.get("importante")),
+            "mensaje": str(r.get("mensaje", ""))[:80],
+            "nombre_detectado": bool(r.get("nombre_detectado")),
+            "confianza": conf, "motor": motor,
+            "contexto_visual": str(r.get("contexto_visual", "") or "")[:120]}
+
+
+@app.get("/api/estado")
+def estado():
+    gemma_ok = False
+    try:
+        r = httpx.get(f"{OLLAMA}/api/tags", timeout=1.5)
+        nombres = [m.get("name", "") for m in r.json().get("models", [])]
+        gemma_ok = any(n == GEMMA or n.startswith(GEMMA + ":") or n.split(":")[0] == GEMMA for n in nombres)
+    except Exception:
+        pass
+    return {"gemini": bool(os.getenv("GEMINI_API_KEY")), "gemma": gemma_ok,
+            "modelo_gemini": MODELO, "modelo_gemma": GEMMA, "requiere_codigo": bool(_codigo())}
+
+
+@app.get("/api/acceso", dependencies=[Depends(exigir_codigo)])
+def acceso():
+    return {"ok": True}
+
+
+@app.post("/api/analizar", dependencies=[Depends(exigir_codigo)])
+def analizar(clip: Clip):
+    nombre = clip.nombre.strip()[:40] or "(no indicado)"
+    medidas = json.dumps(clip.medidas or {}, ensure_ascii=False)[:800]
+    img = _validar_imagen(clip.imagen_b64) if clip.imagen_b64 else None
+
+    def g():
+        partes = [{"text": PROMPT_ALERTA.format(nombre=nombre)}, _parte_audio(clip)]
+        if img:
+            partes.append({"inline_data": {"mime_type": "image/jpeg", "data": img}})
+        return _gemini(partes)
+
+    def m():
+        if not clip.medidas:
+            raise HTTPException(400, "Faltan las medidas acústicas para Gemma.")
+        return _gemma(PROMPT_GEMMA_ALERTA.format(medidas=medidas), img)
+
+    if clip.motor == "gemini":
+        return _norm_alerta(g(), "gemini")
+    if clip.motor == "gemma":
+        return _norm_alerta(m(), "gemma")
+
+    # auto: Gemma decide primero; Gemini escucha si Gemma duda o hay voz de por medio.
+    try:
+        rg = _norm_alerta(m(), "gemma")
+    except HTTPException as e_gemma:
+        try:
+            return _norm_alerta(g(), "gemini")
+        except HTTPException as e_gemini:
+            raise HTTPException(503, f"{e_gemma.detail} | {e_gemini.detail}")
+    duda = rg["confianza"] == "baja" or rg["categoria"] in ("voz", "otro")
+    if not duda:
+        return rg
+    try:
+        rm = _norm_alerta(g(), "gemma+gemini")
+        rm["gemma_estimo"] = rg["sonido"]
+        return rm
+    except HTTPException:
+        rg["nota"] = "Gemini no disponible: estimación de Gemma."
+        return rg
+
+
+@app.post("/api/ver", dependencies=[Depends(exigir_codigo)])
+def ver(f: Foto):
+    img = _validar_imagen(f.imagen_b64)
+    pregunta = f"La persona pregunta: {f.pregunta.strip()[:200]}" if f.pregunta.strip() else ""
+    p = PROMPT_VER.format(pregunta=pregunta)
+    def g():
+        return _gemini([{"text": p}, {"inline_data": {"mime_type": "image/jpeg", "data": img}}])
+    r, motor = _con_respaldo(f.motor, g, lambda: _gemma(p, img))
+    return {"descripcion": str(r.get("descripcion", "")).strip(),
+            "texto_visible": str(r.get("texto_visible", "") or "").strip(),
+            "alerta": bool(r.get("alerta")), "motor": motor}
+
+
+@app.post("/api/transcribir", dependencies=[Depends(exigir_codigo)])
+def transcribir(clip: Clip):
+    # Gemma no oye audio: la transcripción es solo de Gemini.
+    r = _gemini([{"text": PROMPT_TRANSCRIBIR}, _parte_audio(clip)])
+    return {"texto": str(r.get("texto", "")).strip(), "motor": "gemini"}
+
+
+@app.post("/api/resumir", dependencies=[Depends(exigir_codigo)])
+def resumir(t: Texto):
+    if len(t.texto.strip()) < 20:
+        raise HTTPException(400, "Aún hay muy poco texto para resumir.")
+    p = PROMPT_RESUMEN.format(texto=t.texto[:12000])
+    r, motor = _con_respaldo(t.motor, lambda: _gemini([{"text": p}]), lambda: _gemma(p))
+    return {"resumen": str(r.get("resumen", "")).strip(), "motor": motor}
+
+
+@app.post("/api/preguntar", dependencies=[Depends(exigir_codigo)])
+def preguntar(q: Pregunta):
+    if not q.pregunta.strip():
+        raise HTTPException(400, "Escribe una pregunta.")
+    p = PROMPT_PREGUNTA.format(
+        eventos=json.dumps(q.eventos[-25:], ensure_ascii=False)[:4000],
+        conversacion=q.conversacion[-3000:] or "(vacía)",
+        pregunta=q.pregunta[:300])
+    r, motor = _con_respaldo(q.motor, lambda: _gemini([{"text": p}]), lambda: _gemma(p))
+    return {"respuesta": str(r.get("respuesta", "")).strip(), "motor": motor}
+
+
+@app.post("/api/informe", dependencies=[Depends(exigir_codigo)])
+def informe(i: Informe):
+    if len(i.eventos) < 2:
+        raise HTTPException(400, "Aún hay pocos sonidos registrados para un informe.")
+    p = PROMPT_INFORME.format(eventos=json.dumps(i.eventos[-60:], ensure_ascii=False)[:6000])
+    r, motor = _con_respaldo(i.motor, lambda: _gemini([{"text": p}]), lambda: _gemma(p))
+    dest = r.get("destacados", [])
+    dest = [str(x)[:140] for x in dest][:3] if isinstance(dest, list) else []
+    return {"resumen": str(r.get("resumen", "")).strip(), "destacados": dest,
+            "patron": str(r.get("patron", "") or "").strip(), "motor": motor}
+
+
+@app.get("/manifest.json")
+def manifiesto():
+    return FileResponse(BASE / "static" / "manifest.json", media_type="application/manifest+json")
+
+
+@app.get("/sw.js")
+def service_worker():
+    return FileResponse(BASE / "static" / "sw.js", media_type="text/javascript")
+
+
+@app.get("/icon-{tam}.png")
+def icono(tam: int):
+    f = BASE / "static" / f"icon-{tam}.png"
+    if tam not in (192, 512) or not f.exists():
+        raise HTTPException(404, "No existe")
+    return FileResponse(f)
+
+
+app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
+
+
+@app.get("/")
+def inicio():
+    return FileResponse(BASE / "static" / "index.html")
