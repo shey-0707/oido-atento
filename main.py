@@ -17,7 +17,7 @@ import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 BASE = Path(__file__).parent
 
@@ -124,13 +124,13 @@ class Texto(BaseModel):
 
 
 class Informe(BaseModel):
-    eventos: list = []
+    eventos: list = Field(default_factory=list)
     motor: str = "auto"
 
 
 class Pregunta(BaseModel):
     pregunta: str
-    eventos: list = []
+    eventos: list = Field(default_factory=list)
     conversacion: str = ""
     motor: str = "auto"
 

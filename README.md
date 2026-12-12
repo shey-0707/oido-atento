@@ -1,151 +1,68 @@
-# Oído Atento | Inteligencia artificial para la accesibilidad auditiva
+# Oído Atento v6 — Gemma remoto con OpenRouter
 
-## 1. Sobre el proyecto
+Aplicación web/PWA de accesibilidad auditiva. Convierte sonidos relevantes del entorno en alertas visuales y ofrece herramientas de cámara, transcripción y consulta del historial.
 
-**Oído Atento** es una aplicación orientada a personas sordas o con dificultades auditivas. Su objetivo es facilitar la interpretación de los sonidos del entorno mediante inteligencia artificial, proporcionando alertas visuales, mensajes de texto y señales vibratorias.
+## Arquitectura de esta versión
 
-La aplicación permite identificar sonidos relevantes, obtener información mediante la cámara, consultar transcripciones y facilitar la comunicación con otras personas.
+- **Frontend:** HTML, CSS y JavaScript en `static/`.
+- **Backend:** FastAPI (`main.py`).
+- **Gemma:** API remota de OpenRouter. El usuario final no necesita instalar Ollama.
+- **Gemini:** API de Google para analizar audio y transcribir voz.
+- **Despliegue previsto:** Render conectado al repositorio GitHub.
 
-Su diseño busca ofrecer una experiencia accesible y adaptable a dispositivos móviles y computadoras.
+Gemma recibe medidas acústicas calculadas por el navegador y, opcionalmente, una imagen. Gemma no escucha el audio directamente. Gemini sí recibe el clip de audio cuando corresponde.
 
-## 2. Problema identificado
+## Ejecutar localmente
 
-Las personas con discapacidad auditiva pueden encontrar dificultades para identificar sonidos importantes de su entorno, como alarmas, timbres, bocinas y otras señales acústicas.
+1. Instala Python 3.10 o superior.
+2. Crea y activa un entorno virtual.
+3. Instala dependencias:
+   `pip install -r requirements.txt`
+4. Copia `.env.example` como `.env` y completa las claves necesarias.
+5. Ejecuta:
+   `uvicorn main:app --host 0.0.0.0 --port 8000`
+6. Abre `http://localhost:8000`.
 
-Esta situación puede limitar su autonomía, comunicación y capacidad para reconocer determinados acontecimientos cotidianos.
+## Variables de entorno
 
-Oído Atento propone una alternativa tecnológica que convierte información sonora en señales visuales y otros recursos accesibles.
-
-## 3. Solución propuesta
-
-La aplicación combina procesamiento de audio, análisis mediante inteligencia artificial y herramientas de accesibilidad.
-
-Su funcionamiento integra:
-
-- Captura y análisis de sonidos mediante el micrófono.
-- Identificación de características acústicas.
-- Clasificación y descripción de sonidos mediante modelos de inteligencia artificial.
-- Alertas visuales y vibratorias.
-- Interpretación de imágenes mediante la cámara.
-- Transcripción y subtítulos en vivo.
-- Historial de acontecimientos detectados.
-- Herramientas para facilitar la comunicación.
-
-## 4. Funcionalidades principales
-
-| Módulo | Descripción |
+| Variable | Uso |
 |---|---|
-| Escuchar | Analiza el entorno y presenta alertas sobre sonidos detectados. |
-| Ver | Utiliza la cámara para interpretar imágenes, carteles y elementos del entorno. |
-| Hablar | Facilita la comunicación mediante texto y herramientas de voz. |
-| Tu día | Permite consultar el historial de acontecimientos y generar informes con IA. |
-| Mis sonidos | Permite registrar sonidos personalizados para reconocerlos posteriormente. |
-| Pedir ayuda | Prepara mensajes para compartir con contactos de confianza mediante WhatsApp. |
-| Accesibilidad | Ofrece temas visuales, tamaños de letra y señales vibratorias. |
+| `GEMINI_API_KEY` | Clave privada de Gemini. |
+| `GEMINI_MODEL` | Modelo Gemini; por defecto `gemini-2.5-flash`. |
+| `OPENROUTER_API_KEY` | Clave privada de OpenRouter para Gemma. |
+| `OPENROUTER_MODEL` | Identificador del modelo disponible en OpenRouter. |
+| `OPENROUTER_SITE_URL` | URL pública opcional de la aplicación. |
+| `ACCESS_CODE` | Código compartido opcional para limitar el acceso. |
+| `LIMITE_POR_MIN` | Límite básico de solicitudes a Gemini por minuto. |
 
-## 5. Arquitectura tecnológica
+**No subas `.env` ni claves privadas a GitHub.** Configura las claves en Render → Environment. El modelo gratuito puede tener límites, cambiar disponibilidad o no aceptar imágenes en determinados momentos; verifica el modelo en OpenRouter antes de desplegar.
 
-### 5.1. Arquitectura del prototipo actual
+## Configuración de Render
 
-La versión actual combina procesamiento en el navegador, un backend desarrollado en Python y servicios de inteligencia artificial.
+- Runtime: Python 3.
+- Build command: `pip install -r requirements.txt`.
+- Start command: `uvicorn main:app --host 0.0.0.0 --port $PORT`.
+- Root directory: vacío si `main.py`, `requirements.txt` y `static/` están en la raíz del repositorio.
 
-| Componente | Tecnología | Responsabilidad |
-|---|---|---|
-| Interfaz | HTML, CSS y JavaScript | Presentación e interacción con el usuario. |
-| Aplicación web | FastAPI | Gestiona las solicitudes y la comunicación con los servicios. |
-| Procesamiento de audio | Web Audio API | Captura y analiza características acústicas. |
-| Inteligencia artificial | Gemini API | Analiza audio, genera transcripciones y aporta contexto. |
-| Modelo Gemma | Ollama | Analiza información acústica y ayuda a clasificar sonidos desde el entorno de desarrollo. |
-| Almacenamiento local | LocalStorage | Conserva información del perfil, contactos e historial en el dispositivo. |
-| Aplicación instalable | PWA | Permite instalar la aplicación desde un navegador compatible. |
+Configura al menos `GEMINI_API_KEY` y `OPENROUTER_API_KEY` en las variables de entorno de Render. `ACCESS_CODE` es opcional; si se usa, la interfaz pedirá ese código.
 
-### 5.2. Funcionamiento de los modelos de inteligencia artificial
+## Funciones conservadas
 
-Oído Atento utiliza dos modelos con responsabilidades diferentes:
+- Escucha y análisis de sonidos desde el navegador.
+- Análisis acústico con Gemma y respaldo/confirmación con Gemini.
+- Cámara y descripción contextual.
+- Transcripción y subtítulos.
+- Resumen, preguntas e informe del historial.
+- Preferencias de interfaz, tutorial y navegación de la versión v5.
 
-**Gemma**
-- Participa en la interpretación y clasificación de información acústica.
-- Trabaja con características obtenidas durante el procesamiento del sonido.
-- En el prototipo actual se ejecuta mediante Ollama en el equipo de desarrollo.
-- No escucha directamente el audio como una persona.
+## Límites importantes
 
-**Gemini**
-- Permite analizar audio mediante servicios de inteligencia artificial en la nube.
-- Puede generar transcripciones y descripciones.
-- Ayuda a complementar la interpretación cuando se necesita información adicional.
+- Esta versión **no implementa** registro de usuarios con Firebase Authentication ni persistencia en Cloud Firestore. El perfil, contactos e historial siguen siendo locales al navegador.
+- `ACCESS_CODE` es un código compartido, no una cuenta por persona ni un sistema completo de autorización.
+- El endpoint `/api/estado` informa si las claves están configuradas; no confirma que el proveedor esté disponible ni que tenga cuota.
+- El funcionamiento de micrófono y cámara requiere permisos del navegador y, en producción, HTTPS. La escucha en segundo plano y la vibración dependen del dispositivo y del navegador.
+- Las alertas son una ayuda de accesibilidad y no sustituyen alarmas certificadas ni sistemas de emergencia.
 
-El uso de cada modelo depende del flujo de procesamiento y de las condiciones de detección.
+## Privacidad y seguridad
 
-### 5.3. Arquitectura prevista para el despliegue
-
-Para ofrecer Oído Atento mediante un enlace público y permitir el acceso desde diferentes dispositivos, se contempla una arquitectura basada en servicios en la nube.
-
-| Componente | Tecnología prevista | Responsabilidad |
-|---|---|---|
-| Repositorio | GitHub | Almacenar y gestionar el código fuente. |
-| Despliegue | Render | Publicar el backend y proporcionar acceso mediante HTTPS. |
-| Backend | Python y FastAPI | Gestionar solicitudes, validaciones e integración con los modelos. |
-| Autenticación | Firebase Authentication | Gestionar el registro y acceso de usuarios. |
-| Base de datos | Cloud Firestore | Almacenar información de los usuarios de forma centralizada. |
-| IA generativa | Gemini API | Procesar audio, imágenes y consultas. |
-| Modelo Gemma | Servicio de inferencia remoto | Permitir utilizar Gemma sin instalar Ollama en el dispositivo del usuario. |
-
-**Importante:** esta arquitectura representa el objetivo de despliegue. Los servicios que todavía no se hayan integrado deben considerarse pendientes de implementación y pruebas.
-
-## 6. Tecnologías utilizadas
-
-- **HTML5:** estructura de la aplicación.
-- **CSS3:** diseño visual y adaptación a diferentes pantallas.
-- **JavaScript:** funcionalidades e interacción.
-- **Python:** desarrollo del backend.
-- **FastAPI:** creación de servicios y endpoints.
-- **Gemini API:** procesamiento mediante inteligencia artificial.
-- **Gemma:** modelo de lenguaje utilizado para apoyar la clasificación.
-- **Ollama:** ejecución local de Gemma durante el desarrollo.
-- **GitHub:** control de versiones y almacenamiento del código.
-
-## 7. Privacidad y seguridad
-
-La protección de la información es un aspecto importante del proyecto.
-
-Se consideran las siguientes medidas para el desarrollo y despliegue:
-
-- Validación de la información recibida.
-- Protección de credenciales y claves API.
-- Uso de conexiones HTTPS.
-- Control de acceso a los datos de cada usuario.
-- Protección de la información personal.
-- Solicitud de permisos para utilizar el micrófono y la cámara.
-- Implementación de reglas de seguridad en la base de datos.
-
-La versión actual utiliza almacenamiento local para determinados datos. La integración de autenticación y almacenamiento centralizado en la nube forma parte del trabajo pendiente.
-
-## 8. Limitaciones actuales
-
-- El reconocimiento de sonidos puede presentar errores en ambientes ruidosos.
-- Gemma se ejecuta localmente mediante Ollama en el entorno de desarrollo.
-- Algunas funcionalidades dependen de la conexión a internet y de los servicios de inteligencia artificial.
-- La disponibilidad de vibración y permisos de micrófono depende del dispositivo y del navegador.
-- El historial y determinados datos se conservan localmente en el prototipo.
-- La interpretación de sonidos no reemplaza los sistemas certificados de detección de humo, gas u otras emergencias.
-- La aplicación requiere pruebas adicionales con usuarios para evaluar su accesibilidad y precisión.
-
-## 9. Objetivo del proyecto
-
-El objetivo es evolucionar Oído Atento hacia una aplicación accesible, segura y disponible públicamente, que permita a personas sordas o con dificultades auditivas interpretar mejor los acontecimientos de su entorno.
-
-Se busca integrar modelos de inteligencia artificial, servicios en la nube y herramientas de accesibilidad para ofrecer una experiencia funcional desde distintos dispositivos.
-
-## 10. Estado del proyecto
-
-**Estado:** prototipo en desarrollo.
-
-Las siguientes etapas contemplan:
-
-- Publicación de la aplicación mediante Render.
-- Integración de Firebase Authentication.
-- Implementación de Cloud Firestore.
-- Acceso remoto a Gemma.
-- Protección de credenciales y datos personales.
-- Pruebas de funcionamiento en dispositivos móviles y computadoras.
-- Evaluación de accesibilidad y precisión de las detecciones.
+Mantén las claves en variables de entorno. Antes de usar con público real, completa autenticación individual, reglas de acceso, validación de entradas y límites por usuario; define también una política de privacidad y retención de audio/imágenes conforme a la normativa aplicable en Perú.
