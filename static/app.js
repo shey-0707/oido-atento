@@ -4,7 +4,13 @@ const NOMBRE_CAT={peligro:"Peligro",llamado:"Llamado",casa:"Casa",calle:"Calle",
 const HAP={peligro:[500,100,500,100,500],llamado:[300,150,300],calle:[150,100,150],casa:[100],voz:[80],otro:[150]};
 const SR=16000,RING=SR*12,N=1024;
 const $=s=>document.querySelector(s);
-const ETQ={gemini:"Gemini",gemma:"Gemma (OpenRouter)","gemma+gemini":"Gemma → Gemini",local:"Tu sonido"};
+const ETQ={
+  gemini:"Gemini",
+  gemma:"Gemma (OpenRouter)",
+  "gemma+gemini":"Gemma → Gemini",
+  "gemini+gemma":"Gemini + Gemma",
+  local:"Tu sonido"
+};
 const PK="oido_perfil",CK="oido_codigo",HK="oido_historial",MK="misSonidos",TK="oido_transcripcion",UK="oido_uid";
 let usuarioFirebase=null, firebaseAuth=null, firebaseApi=null, syncSuspendido=false, syncTimer=null, syncEnCurso=false, syncPendiente=false, datosNubeCargados=false;
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
