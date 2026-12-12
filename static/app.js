@@ -477,8 +477,19 @@ function medir(f){
 }
 function pearson(a,b){const n=a.length,ma=a.reduce((x,y)=>x+y)/n,mb=b.reduce((x,y)=>x+y)/n;let s=0,va=0,vb=0;
   for(let i=0;i<n;i++){const x=a[i]-ma,y=b[i]-mb;s+=x*y;va+=x*x;vb+=y*y;}return s/Math.sqrt(va*vb||1);}
-function buscarMio(vec){let mejor=null,sc=0;for(const m of misSonidos){const c=pearson(vec,m.vec);if(c>sc){sc=c;mejor=m;}}return sc>=0.93?mejor:null;}
-
+function buscarMio(vec){
+  let mejor=null,sc=0;
+  for(const m of misSonidos){
+    const c=pearson(vec,m.vec);
+    if(c>sc){
+      sc=c;
+      mejor=m;
+    }
+  }
+  return sc>=0.93
+    ? {sonido:mejor,similitud:+sc.toFixed(3)}
+    : null;
+}
 /* ---------- Micrófono ---------- */
 async function pedirWL(){try{wl=await navigator.wakeLock.request("screen");}catch(e){}}
 document.addEventListener("visibilitychange",()=>{if(activo&&document.visibilityState==="visible")pedirWL();});
@@ -570,23 +581,67 @@ $("#archivo").onchange=async e=>{
 async function terminarCaptura(c){
   bloqueadoHasta=Date.now()+(c.modo==="conv"?800:3500);
   const clip=extraer(c.ini,c.fin),nombre=P.nombre,motor=P.motor;
+
   try{
     if(c.modo==="conv"){
       if(motor==="gemma")throw new Error("Gemma no puede transcribir audio. Elige «Gemma primero» o «Solo Gemini» en Perfil.");
       envios.push(Date.now());mostrarCuota();
       const r=await post("/api/transcribir",{audio_b64:aWav(clip),nombre});
-      if(r.texto){transcripcion.push(r.texto);if(transcripcion.length>500)transcripcion=transcripcion.slice(-500);guardar(TK,transcripcion);$("#conv").textContent=transcripcion.join("\n");$("#conv").scrollTop=1e6;}
+      if(r.texto){
+        transcripcion.push(r.texto);
+        if(transcripcion.length>500)transcripcion=transcripcion.slice(-500);
+        guardar(TK,transcripcion);
+        $("#conv").textContent=transcripcion.join("\n");
+        $("#conv").scrollTop=1e6;
+      }
     }else{
-      const {vec,medidas}=medir(clip),mio=motor!=="gemini"?buscarMio(vec):null;
-      if(mio){const r={sonido:mio.nombre,categoria:mio.cat,importante:true,mensaje:"Reconocido de tus sonidos",motor:"local",confianza:"media"};registrar(r);alertar(r);}
-      else{
+      const {vec,medidas}=medir(clip);
+      const coincidencia=motor!=="gemini"?buscarMio(vec):null;
+
+      try{
         envios.push(Date.now());mostrarCuota();
-        const r=await post("/api/analizar",{audio_b64:aWav(clip),nombre,motor,medidas,imagen_b64:camCtx?fotoActual():null});
-        registrar(r);if(r.importante)alertar(r);
-        if(r.nota)err(r.nota);else err("");
+
+        const r=await post("/api/analizar",{
+          audio_b64:aWav(clip),
+          nombre,
+          motor,
+          medidas,
+          imagen_b64:camCtx?fotoActual():null
+        });
+
+        if(coincidencia){
+          r.coincidencia_personal={
+            nombre:coincidencia.sonido.nombre,
+            categoria:coincidencia.sonido.cat,
+            similitud:coincidencia.similitud
+          };
+          r.nota=(r.nota?r.nota+" ":"")+
+            "También se encontró una coincidencia con un sonido personalizado.";
+        }
+        registrar(r);
+        if(r.importante)alertar(r);
+        err(r.nota||"");
+
+      }catch(error){
+        if(!coincidencia)throw error;
+
+        const r={
+          sonido:coincidencia.sonido.nombre,
+          categoria:coincidencia.sonido.cat,
+          importante:true,
+          mensaje:"Coincidencia local; no se pudo consultar la IA.",
+          motor:"local",
+          confianza:"media"
+        };
+
+        registrar(r);
+        alertar(r);
+        err("Sin conexión con la IA. Se conservó el reconocimiento local.");
       }
     }
-  }catch(e){err(e.message);}
+  }catch(e){
+    err(e.message);
+  }
   if(activo)$("#txtEstado").textContent="Escuchando…";
 }
 
