@@ -648,8 +648,35 @@ async function terminarCaptura(c){
 /* ---------- Registro, historial y alertas ---------- */
 const hora=t=>new Date(t||Date.now()).toLocaleTimeString("es-PE",{hour:"2-digit",minute:"2-digit",second:"2-digit"});
 function itemLista(e){
-  const li=document.createElement("li");li.className=e.categoria;
-  li.innerHTML=`<strong>${esc(e.sonido)}${e.importante?"":" (sin importancia)"}</strong> <small>${hora(e.ts)}</small> ${e.simulado?"<span class='chip'>simulado</span>":chip(e.motor)}${e.contexto_visual?`<div class="vis">Se ve: ${esc(e.contexto_visual)}</div>`:""}`;
+  const li=document.createElement("li");
+  li.className=e.categoria;
+
+  const detalles=[
+    e.resultado_gemini
+      ? `<p><strong>Gemini:</strong> ${esc(JSON.stringify(e.resultado_gemini))}</p>`
+      : "",
+    e.resultado_gemma
+      ? `<p><strong>Gemma:</strong> ${esc(JSON.stringify(e.resultado_gemma))}</p>`
+      : "",
+    e.coinciden!==null&&e.coinciden!==undefined
+      ? `<p><strong>Coincidencia:</strong> ${e.coinciden?"Ambos modelos coinciden":"Los modelos discrepan"}</p>`
+      : "",
+    e.coincidencia_personal
+      ? `<p><strong>Sonido personalizado:</strong> ${esc(e.coincidencia_personal.nombre)} (${Math.round(e.coincidencia_personal.similitud*100)}% de similitud)</p>`
+      : "",
+    e.nota
+      ? `<p>${esc(e.nota)}</p>`
+      : "",
+    e.contexto_visual
+      ? `<p>Se ve: ${esc(e.contexto_visual)}</p>`
+      : ""
+  ].filter(Boolean).join("");
+  li.innerHTML=`
+    <strong>${esc(e.sonido)}${e.importante?"":" (sin importancia)"}</strong>
+    <small>${hora(e.ts)}</small>
+    ${e.simulado?"<span class='chip'>simulado</span>":chip(e.motor)}
+    ${detalles?`<details><summary>Ver análisis de IA</summary>${detalles}</details>`:""}
+  `;
   return li;
 }
 function registrar(r){
