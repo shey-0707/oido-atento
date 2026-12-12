@@ -404,47 +404,107 @@ def acceso():
     return {"ok": True}
 
 
+
 @app.post("/api/analizar", dependencies=[Depends(exigir_codigo), Depends(exigir_usuario)])
 def analizar(clip: Clip):
     nombre = clip.nombre.strip()[:40] or "(no indicado)"
     medidas = json.dumps(clip.medidas or {}, ensure_ascii=False)[:800]
     img = _validar_imagen(clip.imagen_b64) if clip.imagen_b64 else None
 
-    def g():
-        partes = [{"text": PROMPT_ALERTA.format(nombre=nombre)}, _parte_audio(clip)]
+    def analizar_gemini():
+        partes = [
+            {"text": PROMPT_ALERTA.format(nombre=nombre)},
+            _parte_audio(clip)
+        ]
         if img:
-            partes.append({"inline_data": {"mime_type": "image/jpeg", "data": img}})
-        return _gemini(partes)
+            partes.append({
+                "inline_data": {
+                    "mime_type": "image/jpeg",
+                    "data": img
+                }
+            })
+        return _norm_alerta(_gemini(partes), "gemini")
 
-    def m():
+    def analizar_gemma():
         if not clip.medidas:
-            raise HTTPException(400, "Faltan las medidas acústicas para Gemma.")
-        return _gemma(PROMPT_GEMMA_ALERTA.format(medidas=medidas), img)
+            raise HTTPException(
+                400,
+                "Faltan las medidas acústicas para Gemma."
+            )
+        resultado = _gemma(
+            PROMPT_GEMMA_ALERTA.format(medidas=medidas),
+            img
+        )
+        return _norm_alerta(resultado, "gemma")
 
+    # Si se solicita un motor específico, se respeta la elección.
     if clip.motor == "gemini":
-        return _norm_alerta(g(), "gemini")
+        return analizar_gemini()
+
     if clip.motor == "gemma":
-        return _norm_alerta(m(), "gemma")
+        return analizar_gemma()
 
-    # auto: Gemma decide primero; Gemini escucha si Gemma duda o hay voz de por medio.
-    try:
-        rg = _norm_alerta(m(), "gemma")
-    except HTTPException as e_gemma:
-        try:
-            return _norm_alerta(g(), "gemini")
-        except HTTPException as e_gemini:
-            raise HTTPException(503, f"{e_gemma.detail} | {e_gemini.detail}")
-    duda = rg["confianza"] == "baja" or rg["categoria"] in ("voz", "otro")
-    if not duda:
-        return rg
-    try:
-        rm = _norm_alerta(g(), "gemma+gemini")
-        rm["gemma_estimo"] = rg["sonido"]
-        return rm
-    except HTTPException:
-        rg["nota"] = "Gemini no disponible: estimación de Gemma."
-        return rg
+    # Modo automático: ambos modelos aportan su análisis.
+    resultados = {}
+    errores = {}
 
+    try:
+        resultados["gemini"] = analizar_gemini()
+    except HTTPException as e:
+        errores["gemini"] = e.detail
+
+    try:
+        resultados["gemma"] = analizar_gemma()
+    except HTTPException as e:
+        errores["gemma"] = e.detail
+
+    if not resultados:
+        raise HTTPException(
+            503,
+            f"No fue posible analizar el sonido. "
+            f"Gemini: {errores.get('gemini', 'Sin respuesta')}. "
+            f"Gemma: {errores.get('gemma', 'Sin respuesta')}."
+        )
+
+    if len(resultados) == 1:
+        motor, resultado = next(iter(resultados.items()))
+        resultado["nota"] = (
+            f"Solo respondió {motor}. "
+            "El otro modelo no estuvo disponible."
+        )
+        return resultado
+
+    gemini = resultados["gemini"]
+    gemma = resultados["gemma"]
+
+    coinciden = (
+        gemini["categoria"] == gemma["categoria"]
+    )
+
+    # Gemini escucha el audio; Gemma aporta una segunda opinión.
+    principal = dict(gemini)
+    principal["motor"] = "gemini+gemma"
+    principal["coinciden"] = coinciden
+    principal["resultado_gemini"] = gemini
+    principal["resultado_gemma"] = gemma
+
+    if not coinciden:
+        principal["conflicto"] = True
+        principal["nota"] = (
+            "Los modelos discrepan. Revisa ambas interpretaciones."
+        )
+    else:
+        principal["conflicto"] = False
+        principal["nota"] = "Ambos modelos coinciden en la categoría."
+
+    # No ocultar una posible alerta importante detectada por Gemma.
+    if gemma["importante"] and not principal["importante"]:
+        principal["importante"] = True
+        principal["nota"] += (
+            " Gemma detectó una posible alerta que requiere revisión."
+        )
+
+    return principal
 
 @app.post("/api/ver", dependencies=[Depends(exigir_codigo), Depends(exigir_usuario)])
 def ver(f: Foto):
