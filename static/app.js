@@ -120,18 +120,44 @@ async function iniciarFirebase(){
     return await new Promise(resolve=>{
       let primera=true;
       authMod.onAuthStateChanged(firebaseAuth,async user=>{
-        if(!user){usuarioFirebase=null;pantallaCuenta();if(primera){primera=false;resolve(false);}return;}
+        if(!user){
+          if(usuarioFirebase)guardarRespaldoYLimpiar(usuarioFirebase.uid);
+          usuarioFirebase=null;datosNubeCargados=false;syncPendiente=false;
+          clearTimeout(syncTimer);syncTimer=null;
+          pantallaCuenta();
+          if(primera){primera=false;resolve(false);}
+          return;
+        }
         usuarioFirebase=user;
-        try{await cargarYUnirDatos(user);}
-        catch(e){setEstadoNube("No se pudo sincronizar. Tus datos siguen guardados en este dispositivo.",true);}
-        if(P.listo)entrarApp();else iniciarIntro();
-        if(primera){primera=false;resolve(true);}
+        try{
+          await cargarYUnirDatos(user);
+          if(P.listo)entrarApp();else iniciarIntro();
+          if(primera){primera=false;resolve(true);}
+        }catch(e){
+          datosNubeCargados=false;
+          mostrarErrorCuenta(user,e);
+          if(primera){primera=false;resolve(false);}
+        }
       });
     });
   }catch(e){
     mostrarPantalla(`<div class="pant">${LOGO}<h1>Oído Atento</h1><p role="alert">No se pudo conectar con Firebase. Revisa la conexión a internet e inténtalo nuevamente.</p><button id="btnReintentarFirebase">Reintentar</button></div>`);
     $("#btnReintentarFirebase").onclick=()=>location.reload();return false;
   }
+}
+function mostrarErrorCuenta(user,error){
+  mostrarPantalla(`<div class="pant">${LOGO}<h1>No se pudieron cargar tus datos</h1>
+    <p class="ayuda" role="alert">No se pudo confirmar la sincronización de esta cuenta. Para proteger tu información, Oído Atento no abrirá los datos locales hasta completar la carga.</p>
+    <p class="ayuda">Revisa tu conexión y vuelve a intentarlo.</p>
+    <div class="acciones"><button id="btnReintentarDatos">Reintentar</button><button class="sec" id="btnSalirError">Cerrar sesión</button></div></div>`);
+  $("#btnReintentarDatos").onclick=async()=>{
+    $("#btnReintentarDatos").disabled=true;
+    try{await cargarYUnirDatos(user);if(P.listo)entrarApp();else iniciarIntro();}
+    catch(e){mostrarErrorCuenta(user,e);}
+  };
+  $("#btnSalirError").onclick=async()=>{
+    try{await firebaseApi.signOut(firebaseAuth);}catch(e){mostrarErrorCuenta(user,e);}
+  };
 }
 function pantallaCuenta(mensaje="") {
   mostrarPantalla(`<div class="pant">${LOGO}<h1>Oído Atento</h1>
@@ -153,42 +179,78 @@ function pantallaCuenta(mensaje="") {
   $("#cuentaClave").onkeydown=e=>{if(e.key==="Enter")ejecutar(false);};
 }
 function datosLocales(){return {perfil:P,historial:eventos,sonidos:misSonidos,transcripcion};}
-function hayDatosLocales(){return !!(P.listo||P.nombre||P.contactos?.length||eventos.length||misSonidos.length||transcripcion.length);}
+function hayDatosLocales(d=datosLocales()){
+  const p=d.perfil||{};
+  return !!(p.listo||p.nombre||p.contactos?.length||d.historial?.length||d.sonidos?.length||d.transcripcion?.length);
+}
 function claveElemento(x){return JSON.stringify(x);}
 function unirListas(a,b){const m=new Map();[...(a||[]),...(b||[])].forEach(x=>m.set(claveElemento(x),x));return [...m.values()];}
+function guardarRespaldo(uid,datos){
+  if(!uid||!hayDatosLocales(datos))return;
+  try{localStorage.setItem("oido_respaldo_"+uid,JSON.stringify(datos));}catch(e){}
+}
+function leerRespaldo(uid){
+  try{return JSON.parse(localStorage.getItem("oido_respaldo_"+uid)||"null");}catch(e){return null;}
+}
+function limpiarDatosActivos(){
+  P={nombre:"",contactos:[],tema:"auto",fuente:"normal",motor:"auto",idioma:"es",listo:false};
+  eventos=[];misSonidos=[];transcripcion=[];
+  try{
+    localStorage.setItem(PK,JSON.stringify(P));
+    localStorage.setItem(HK,"[]");localStorage.setItem(MK,"[]");localStorage.setItem(TK,"[]");
+  }catch(e){}
+}
+function guardarRespaldoYLimpiar(uid){
+  guardarRespaldo(uid,datosLocales());
+  syncSuspendido=true;
+  clearTimeout(syncTimer);syncTimer=null;
+  syncPendiente=false;datosNubeCargados=false;
+  limpiarDatosActivos();
+  syncSuspendido=false;
+}
 async function cargarYUnirDatos(user){
   syncSuspendido=true;
   try{
     const uidAnterior=localStorage.getItem(UK);
-    const locales=datosLocales();
+    let locales=datosLocales();
+    const mismoUsuario=!uidAnterior||uidAnterior===user.uid;
     if(uidAnterior&&uidAnterior!==user.uid){
-      // En un dispositivo compartido, nunca mezclar datos de otra cuenta.
-      try{localStorage.setItem("oido_respaldo_"+uidAnterior,JSON.stringify(locales));}catch(e){}
-      P={nombre:"",contactos:[],tema:"auto",fuente:"normal",motor:"auto",idioma:"es",listo:false};eventos=[];misSonidos=[];transcripcion=[];
+      guardarRespaldo(uidAnterior,locales);
+      limpiarDatosActivos();
+      locales=leerRespaldo(user.uid)||{perfil:{},historial:[],sonidos:[],transcripcion:[]};
+    }else if(uidAnterior===user.uid){
+      const respaldo=leerRespaldo(user.uid);
+      if(respaldo){
+        locales={
+          perfil:Object.assign({},respaldo.perfil||{},locales.perfil||{}),
+          historial:unirListas(respaldo.historial||[],locales.historial||[]),
+          sonidos:unirListas(respaldo.sonidos||[],locales.sonidos||[]),
+          transcripcion:unirListas(respaldo.transcripcion||[],locales.transcripcion||[])
+        };
+      }
     }
     const token=await user.getIdToken(true);
     const r=await fetch("/api/datos",{headers:{Authorization:"Bearer "+token}});
-    const nube=await r.json().catch(()=>({}));if(!r.ok)throw new Error(nube.detail||"No se pudieron recuperar los datos de la nube.");
+    const nube=await r.json().catch(()=>({}));
+    if(!r.ok)throw new Error(nube.detail||"No se pudieron recuperar los datos de la nube.");
+    localStorage.setItem(UK,user.uid);
     datosNubeCargados=true;
     if(nube.existe){
-      const localesPertenecen=(!uidAnterior||uidAnterior===user.uid)&&hayDatosLocales();
       P=Object.assign({nombre:"",contactos:[],tema:"auto",fuente:"normal",motor:"auto",idioma:"es",listo:false},nube.perfil||{});
-      if(localesPertenecen){
+      if(hayDatosLocales(locales)){
         const lp=locales.perfil||{};
-        const perfilLocalTieneCambios=!!(lp.listo||lp.nombre||lp.contactos?.length||lp.tema!=="auto"||lp.fuente!=="normal"||lp.motor!=="auto"||lp.idioma!=="es");
-        if(perfilLocalTieneCambios)P=Object.assign({},P,lp);
+        if(lp.listo||lp.nombre||lp.contactos?.length||lp.tema!=="auto"||lp.fuente!=="normal"||lp.motor!=="auto"||lp.idioma!=="es")P=Object.assign({},P,lp);
       }
-      P.contactos=unirListas(nube.perfil?.contactos||[],localesPertenecen?(locales.perfil?.contactos||[]):[]);
-      eventos=unirListas(nube.historial||[],localesPertenecen?locales.historial:[]).sort((a,b)=>(a.ts||0)-(b.ts||0)).slice(-200);
-      misSonidos=unirListas(nube.sonidos||[],localesPertenecen?locales.sonidos:[]);
-      transcripcion=unirListas(nube.transcripcion||[],localesPertenecen?locales.transcripcion:[]).slice(-500);
+      P.contactos=unirListas(nube.perfil?.contactos||[],locales.perfil?.contactos||[]);
+      eventos=unirListas(nube.historial||[],locales.historial||[]).sort((a,b)=>(a.ts||0)-(b.ts||0)).slice(-200);
+      misSonidos=unirListas(nube.sonidos||[],locales.sonidos||[]);
+      transcripcion=unirListas(nube.transcripcion||[],locales.transcripcion||[]).slice(-500);
     }else{
-      // Primera cuenta: migra la copia local completa antes de marcarla como sincronizada.
-      if(uidAnterior&&uidAnterior!==user.uid){P={nombre:"",contactos:[],tema:"auto",fuente:"normal",motor:"auto",idioma:"es",listo:false};eventos=[];misSonidos=[];transcripcion=[];}
+      P=Object.assign({nombre:"",contactos:[],tema:"auto",fuente:"normal",motor:"auto",idioma:"es",listo:false},locales.perfil||{});
+      eventos=locales.historial||[];misSonidos=locales.sonidos||[];transcripcion=locales.transcripcion||[];
     }
     guardar(PK,P);guardar(HK,eventos);guardar(MK,misSonidos);guardar(TK,transcripcion);
     await sincronizarNube(true);
-    localStorage.setItem(UK,user.uid);
     setEstadoNube("Sincronizado. Tus datos están guardados en este dispositivo y en la nube.");
   }finally{syncSuspendido=false;}
 }
@@ -341,7 +403,7 @@ function entrarApp(){
   $("#nombre").value=P.nombre;
   if($("#idiomaApp"))$("#idiomaApp").value=P.idioma||"es";
   if($("#idiomaApp"))$("#idiomaApp").onchange=()=>cambiarIdioma($("#idiomaApp").value);
-  pintarRecientes();pintarMios();if($("#conv"))$("#conv").textContent=transcripcion.join("\n");irA("escuchar");estado();traducirInterfaz();
+  pintarRecientes();pintarMios();if($("#conv"))$("#conv").textContent=transcripcion.join("\n");mostrarCorreoCuenta();irA("escuchar");estado();traducirInterfaz();
 }
 async function arrancar(){
   aplicarApariencia();
@@ -371,8 +433,14 @@ function mostrarCuota(){const n=Date.now();envios=envios.filter(t=>n-t<60000);$(
 setInterval(mostrarCuota,2000);mostrarCuota();setInterval(()=>{if(!$("#app").hidden)estado();},10000);
 $("#btnSalir").onclick=async()=>{
   if(!firebaseAuth||!usuarioFirebase)return;
-  try{if(syncPendiente)await sincronizarNube(true);await firebaseApi.signOut(firebaseAuth);}
-  catch(e){if(!confirm("No se pudo confirmar la sincronización. Tus datos seguirán en este dispositivo. ¿Quieres cerrar sesión de todas formas?"))return;await firebaseApi.signOut(firebaseAuth);}
+  const uid=usuarioFirebase.uid;
+  try{await sincronizarNube(true);}
+  catch(e){
+    if(!confirm("No se pudo confirmar la sincronización. Se conservará una copia local de esta cuenta. ¿Quieres cerrar sesión de todas formas?"))return;
+  }
+  guardarRespaldo(uid,datosLocales());
+  try{await firebaseApi.signOut(firebaseAuth);}
+  catch(e){setEstadoNube("No se pudo cerrar la sesión. Tus datos siguen disponibles.",true);}
 };
 const btnSalirTexto=$("#btnSalir");if(btnSalirTexto)btnSalirTexto.textContent="Cerrar sesión (conservar mis datos)";
 $("#btnRepetirIntro").onclick=()=>{P.listo=false;iniciarIntro();};
@@ -623,7 +691,17 @@ $("#btnSOS").onclick=()=>{
 };
 
 /* ---------- Perfil: contactos y Mis sonidos ---------- */
+function mostrarCorreoCuenta(){
+  const boton=$("#btnSalir");if(!boton)return;
+  let el=$("#correoCuenta");
+  if(!el){
+    el=document.createElement("p");el.id="correoCuenta";el.className="ayuda";
+    boton.parentElement.insertBefore(el,boton);
+  }
+  el.textContent=usuarioFirebase?.email?("Sesión iniciada como "+usuarioFirebase.email):"Sesión iniciada";
+}
 function pintarPerfil(){
+  mostrarCorreoCuenta();
   $("#pNombre").textContent=P.nombre||"Sin nombre";$("#avatar").textContent=(P.nombre||"?").trim().charAt(0).toUpperCase()||"?";
   const ul=$("#listaContactos");ul.innerHTML="";
   if(!P.contactos.length)ul.innerHTML="<li><small>Aún no agregaste contactos.</small></li>";
