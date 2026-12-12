@@ -1,10 +1,8 @@
-"""Oído Atento v4: Gemma local primero, Gemini confirma y escucha.
+"""Oído Atento: Gemini y Gemma mediante servicios remotos.
 
-- Gemma (Ollama) decide primero: recibe las medidas acústicas del clip y, si hay,
-  una foto de la cámara. No oye audio.
-- Gemini escucha el clip cuando Gemma duda, cuando hay voz (nombre, transcripción)
-  o cuando Gemma no responde.
-- Modos: auto (Gemma primero), gemini (solo Gemini), gemma (solo Gemma).
+Gemma se consulta mediante OpenRouter; no requiere Ollama en el dispositivo.
+Gemma analiza medidas acústicas y, si está disponible, una imagen. No oye audio.
+Gemini analiza el audio cuando corresponde.
 """
 import base64
 import json
@@ -36,8 +34,8 @@ def _cargar_env():
 _cargar_env()
 MODELO = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 URL_GEMINI = f"https://generativelanguage.googleapis.com/v1beta/models/{MODELO}:generateContent"
-OLLAMA = os.getenv("OLLAMA_URL", "http://localhost:11434")
-GEMMA = os.getenv("GEMMA_MODEL", "gemma3:4b")
+URL_OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
+OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "google/gemma-3-4b-it:free")
 LIMITE_POR_MIN = int(os.getenv("LIMITE_POR_MIN", "12"))
 _llamadas = deque()
 _intentos = deque()
@@ -172,22 +170,62 @@ def _gemini(partes):
 
 
 def _gemma(prompt, imagen_b64=None):
-    msg = {"role": "user", "content": prompt}
+    """Consulta Gemma remotamente mediante la API compatible de OpenRouter."""
+    clave = os.getenv("OPENROUTER_API_KEY", "")
+    if not clave:
+        raise HTTPException(503, "Falta OPENROUTER_API_KEY en las variables de entorno.")
+
+    contenido = [{"type": "text", "text": prompt}]
     if imagen_b64:
-        msg["images"] = [imagen_b64]
+        contenido.append({
+            "type": "image_url",
+            "image_url": {"url": f"data:image/jpeg;base64,{imagen_b64}"}
+        })
+
+    encabezados = {
+        "Authorization": f"Bearer {clave}",
+        "Content-Type": "application/json",
+        "X-Title": "Oído Atento"
+    }
+    referer = os.getenv("OPENROUTER_SITE_URL", "").strip()
+    if referer:
+        encabezados["HTTP-Referer"] = referer
+
     try:
-        r = httpx.post(f"{OLLAMA}/api/chat", timeout=90, json={
-            "model": GEMMA, "stream": False, "format": "json",
-            "options": {"temperature": 0.2},
-            "messages": [msg]})
+        r = httpx.post(
+            URL_OPENROUTER,
+            headers=encabezados,
+            timeout=90,
+            json={
+                "model": OPENROUTER_MODEL,
+                "messages": [{"role": "user", "content": contenido}],
+                "temperature": 0.2
+            }
+        )
     except httpx.HTTPError:
-        raise HTTPException(503, "Gemma local no responde. ¿Está abierto Ollama?")
+        raise HTTPException(502, "No se pudo contactar al servicio remoto de Gemma.")
+
+    if r.status_code == 401:
+        raise HTTPException(503, "OpenRouter rechazó la clave API. Revísala en Render.")
+    if r.status_code == 402:
+        raise HTTPException(503, "OpenRouter no tiene saldo o cuota disponible para este modelo.")
+    if r.status_code == 429:
+        raise HTTPException(429, "OpenRouter alcanzó su límite de solicitudes. Inténtalo más tarde.")
     if r.status_code != 200:
-        raise HTTPException(503, f"Ollama respondió {r.status_code}. ¿Descargaste el modelo {GEMMA}?")
+        raise HTTPException(502, f"OpenRouter respondió con el código {r.status_code}.")
+
     try:
-        return _limpiar_json(r.json()["message"]["content"])
-    except (KeyError, ValueError):
-        raise HTTPException(502, "Gemma devolvió una respuesta ilegible.")
+        contenido_respuesta = r.json()["choices"][0]["message"]["content"]
+        if isinstance(contenido_respuesta, list):
+            contenido_respuesta = "".join(
+                parte.get("text", "") for parte in contenido_respuesta
+                if isinstance(parte, dict)
+            )
+        if not isinstance(contenido_respuesta, str) or not contenido_respuesta.strip():
+            raise ValueError("Respuesta vacía")
+        return _limpiar_json(contenido_respuesta)
+    except (KeyError, IndexError, TypeError, ValueError):
+        raise HTTPException(502, "Gemma devolvió una respuesta vacía o ilegible.")
 
 
 def _con_respaldo(motor, usar_gemini, usar_gemma):
@@ -241,15 +279,15 @@ def _norm_alerta(r, motor):
 
 @app.get("/api/estado")
 def estado():
-    gemma_ok = False
-    try:
-        r = httpx.get(f"{OLLAMA}/api/tags", timeout=1.5)
-        nombres = [m.get("name", "") for m in r.json().get("models", [])]
-        gemma_ok = any(n == GEMMA or n.startswith(GEMMA + ":") or n.split(":")[0] == GEMMA for n in nombres)
-    except Exception:
-        pass
-    return {"gemini": bool(os.getenv("GEMINI_API_KEY")), "gemma": gemma_ok,
-            "modelo_gemini": MODELO, "modelo_gemma": GEMMA, "requiere_codigo": bool(_codigo())}
+    # Indica si las credenciales están configuradas; no garantiza disponibilidad
+    # del proveedor ni que el modelo tenga cuota en ese momento.
+    return {
+        "gemini": bool(os.getenv("GEMINI_API_KEY")),
+        "gemma": bool(os.getenv("OPENROUTER_API_KEY")),
+        "modelo_gemini": MODELO,
+        "modelo_gemma": OPENROUTER_MODEL,
+        "requiere_codigo": bool(_codigo())
+    }
 
 
 @app.get("/api/acceso", dependencies=[Depends(exigir_codigo)])
