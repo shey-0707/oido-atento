@@ -1,4 +1,4 @@
-# Oído Atento v6 — Gemma remoto con OpenRouter
+# Oído Atento — Gemma remoto con OpenRouter
 
 Aplicación web/PWA de accesibilidad auditiva. Convierte sonidos relevantes del entorno en alertas visuales y ofrece herramientas de cámara, transcripción y consulta del historial.
 
