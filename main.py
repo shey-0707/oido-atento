@@ -294,7 +294,7 @@ def _gemma(prompt, imagen_b64=None):
     encabezados = {
         "Authorization": f"Bearer {clave}",
         "Content-Type": "application/json",
-        "X-Title": "Oído Atento"
+        "X-Title": "Oido Atento"
     }
     referer = os.getenv("OPENROUTER_SITE_URL", "").strip()
     if referer:
