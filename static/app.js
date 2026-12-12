@@ -653,10 +653,26 @@ function itemLista(e){
   return li;
 }
 function registrar(r){
-  const e={ts:Date.now(),sonido:String(r.sonido||"Sonido").slice(0,60),categoria:r.categoria||"otro",importante:!!r.importante,
-    confianza:r.confianza||"",contexto_visual:r.contexto_visual||"",motor:r.motor||"",simulado:!!r.simulado};
-  eventos.push(e);if(eventos.length>200)eventos=eventos.slice(-200);guardar(HK,eventos);
-  pintarRecientes();if(!$("#t-dia").hidden)pintarDia();
+  const e={
+    ts:Date.now(),
+    sonido:String(r.sonido||"Sonido").slice(0,60),
+    categoria:r.categoria||"otro",
+    importante:!!r.importante,
+    confianza:r.confianza||"",
+    contexto_visual:r.contexto_visual||"",
+    motor:r.motor||"",
+    simulado:!!r.simulado,
+    coincidencia_personal:r.coincidencia_personal||null,
+    coinciden:r.coinciden??null,
+    resultado_gemini:r.resultado_gemini||null,
+    resultado_gemma:r.resultado_gemma||null,
+    nota:r.nota||""
+  };
+  eventos.push(e);
+  if(eventos.length>200)eventos=eventos.slice(-200);
+  guardar(HK,eventos);
+  pintarRecientes();
+  if(!$("#t-dia").hidden)pintarDia();
 }
 function pintarRecientes(){
   const ul=$("#recientes");ul.innerHTML="";
