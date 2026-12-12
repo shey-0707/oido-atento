@@ -467,17 +467,17 @@ def analizar(clip: Clip):
         )
 
     if len(resultados) == 1:
-    motor, resultado = next(iter(resultados.items()))
-    principal = dict(resultado)
-    principal["motor"] = motor
-    principal["coinciden"] = None
-    principal["resultado_gemini"] = resultados.get("gemini")
-    principal["resultado_gemma"] = resultados.get("gemma")
-    principal["nota"] = (
-        f"Solo respondió {motor}. "
-        "El otro modelo no estuvo disponible."
-    )
-    return principal
+        motor, resultado = next(iter(resultados.items()))
+        principal = dict(resultado)
+        principal["motor"] = motor
+        principal["coinciden"] = None
+        principal["resultado_gemini"] = resultados.get("gemini")
+        principal["resultado_gemma"] = resultados.get("gemma")
+        principal["nota"] = (
+            f"Solo respondió {motor}. "
+            "El otro modelo no estuvo disponible."
+        )
+        return principal
 
     gemini = resultados["gemini"]
     gemma = resultados["gemma"]
