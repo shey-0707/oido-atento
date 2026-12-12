@@ -5,17 +5,18 @@ const HAP={peligro:[500,100,500,100,500],llamado:[300,150,300],calle:[150,100,15
 const SR=16000,RING=SR*12,N=1024;
 const $=s=>document.querySelector(s);
 const ETQ={gemini:"Gemini",gemma:"Gemma (OpenRouter)","gemma+gemini":"Gemma → Gemini",local:"Tu sonido"};
-const PK="oido_perfil",CK="oido_codigo",HK="oido_historial",MK="misSonidos";
+const PK="oido_perfil",CK="oido_codigo",HK="oido_historial",MK="misSonidos",TK="oido_transcripcion",UK="oido_uid";
+let usuarioFirebase=null, firebaseAuth=null, firebaseApi=null, syncSuspendido=false, syncTimer=null, syncEnCurso=false, syncPendiente=false, datosNubeCargados=false;
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const leer=(k,def)=>{try{const v=JSON.parse(localStorage.getItem(k));return v??def;}catch(e){return def;}};
-const guardar=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}};
+const guardar=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));if([PK,HK,MK,TK].includes(k))programarSync();}catch(e){if(typeof err==="function")err("No hay espacio suficiente en este dispositivo. Tus datos en la nube no se han borrado.");}};
 
 /* ---------- Estado ---------- */
 let P=Object.assign({nombre:"",contactos:[],tema:"auto",fuente:"normal",motor:"auto",idioma:"es",listo:false},leer(PK,{}));
 let ctx,stream,proc,fuente,modo="alertas",activo=false,wl=null,camStream=null,camCtx=false;
 const ring=new Float32Array(RING);let total=0,resto=0;
-let piso=0.004,captura=null,bloqueadoHasta=0,envios=[],transcripcion=[];
-let eventos=leer(HK,[]);let misSonidos=leer(MK,[]);let filtro="todos";
+let piso=0.004,captura=null,bloqueadoHasta=0,envios=[];
+let eventos=leer(HK,[]);let misSonidos=leer(MK,[]);let transcripcion=leer(TK,[]);let filtro="todos";
 const guardarPerfil=()=>guardar(PK,P);
 const err=t=>{$("#error").textContent=t||"";};
 const claseChip=m=>m&&m.includes("+")?"gemma":m;
@@ -99,12 +100,125 @@ const traductorObs=new MutationObserver(muts=>{
 traductorObs.observe(document.body,{childList:true,subtree:true});
 function cambiarIdioma(lang){P.idioma=lang;guardarPerfil();traducirInterfaz();}
 
+/* ---------- Cuenta y sincronización segura con Firebase ---------- */
+const FIREBASE_CONFIG={
+  apiKey:"AIzaSyAQ9NGcwh0oLOLf1QjW3gIFerYSJceFK74",
+  authDomain:"oido-atento.firebaseapp.com",
+  projectId:"oido-atento",
+  storageBucket:"oido-atento.firebasestorage.app",
+  messagingSenderId:"845859559552",
+  appId:"1:845859559552:web:d73ecfd773555f7266ee65"
+};
+async function iniciarFirebase(){
+  try{
+    const [appMod,authMod]=await Promise.all([
+      import("https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js"),
+      import("https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js")
+    ]);
+    const app=appMod.getApps().length?appMod.getApp():appMod.initializeApp(FIREBASE_CONFIG);
+    firebaseAuth=authMod.getAuth(app);firebaseApi=authMod;
+    return await new Promise(resolve=>{
+      let primera=true;
+      authMod.onAuthStateChanged(firebaseAuth,async user=>{
+        if(!user){usuarioFirebase=null;pantallaCuenta();if(primera){primera=false;resolve(false);}return;}
+        usuarioFirebase=user;
+        try{await cargarYUnirDatos(user);}
+        catch(e){setEstadoNube("No se pudo sincronizar. Tus datos siguen guardados en este dispositivo.",true);}
+        if(P.listo)entrarApp();else iniciarIntro();
+        if(primera){primera=false;resolve(true);}
+      });
+    });
+  }catch(e){
+    mostrarPantalla(`<div class="pant">${LOGO}<h1>Oído Atento</h1><p role="alert">No se pudo conectar con Firebase. Revisa la conexión a internet e inténtalo nuevamente.</p><button id="btnReintentarFirebase">Reintentar</button></div>`);
+    $("#btnReintentarFirebase").onclick=()=>location.reload();return false;
+  }
+}
+function pantallaCuenta(mensaje="") {
+  mostrarPantalla(`<div class="pant">${LOGO}<h1>Oído Atento</h1>
+    <p class="ayuda">Inicia sesión o crea una cuenta para guardar tu perfil, contactos, historial y sonidos en la nube y recuperarlos en otros dispositivos.</p>
+    <label for="cuentaEmail">Correo electrónico</label><input id="cuentaEmail" type="email" autocomplete="email" placeholder="tucorreo@ejemplo.com">
+    <label for="cuentaClave">Contraseña</label><input id="cuentaClave" type="password" autocomplete="current-password" minlength="6" placeholder="Mínimo 6 caracteres">
+    <p id="msgCuenta" role="alert" style="color:var(--peligro);min-height:1.4em;margin:0">${esc(mensaje)}</p>
+    <div class="acciones"><button id="btnLoginCuenta">Iniciar sesión</button><button class="sec" id="btnCrearCuenta">Crear cuenta</button></div>
+    <p class="ayuda">Si este dispositivo ya tiene información guardada, se conservará y se copiará a tu cuenta durante la primera sincronización. No se borrará la copia local.</p></div>`);
+  const datos=()=>({email:$("#cuentaEmail").value.trim(),password:$("#cuentaClave").value});
+  const ejecutar=async crear=>{
+    const d=datos();if(!d.email||!d.password){$("#msgCuenta").textContent="Escribe tu correo y contraseña.";return;}
+    if(d.password.length<6){$("#msgCuenta").textContent="La contraseña debe tener al menos 6 caracteres.";return;}
+    $("#btnLoginCuenta").disabled=$("#btnCrearCuenta").disabled=true;$("#msgCuenta").textContent=crear?"Creando cuenta…":"Iniciando sesión…";
+    try{if(crear)await firebaseApi.createUserWithEmailAndPassword(firebaseAuth,d.email,d.password);else await firebaseApi.signInWithEmailAndPassword(firebaseAuth,d.email,d.password);}
+    catch(e){$("#msgCuenta").textContent=({"auth/email-already-in-use":"Este correo ya tiene una cuenta. Inicia sesión.","auth/invalid-email":"El correo no es válido.","auth/weak-password":"La contraseña es demasiado sencilla.","auth/invalid-credential":"Correo o contraseña incorrectos.","auth/network-request-failed":"No hay conexión. Tus datos locales siguen conservados."})[e.code]||"No se pudo completar el acceso. Revisa los datos e inténtalo nuevamente.";$("#btnLoginCuenta").disabled=$("#btnCrearCuenta").disabled=false;}
+  };
+  $("#btnLoginCuenta").onclick=()=>ejecutar(false);$("#btnCrearCuenta").onclick=()=>ejecutar(true);
+  $("#cuentaClave").onkeydown=e=>{if(e.key==="Enter")ejecutar(false);};
+}
+function datosLocales(){return {perfil:P,historial:eventos,sonidos:misSonidos,transcripcion};}
+function hayDatosLocales(){return !!(P.listo||P.nombre||P.contactos?.length||eventos.length||misSonidos.length||transcripcion.length);}
+function claveElemento(x){return JSON.stringify(x);}
+function unirListas(a,b){const m=new Map();[...(a||[]),...(b||[])].forEach(x=>m.set(claveElemento(x),x));return [...m.values()];}
+async function cargarYUnirDatos(user){
+  syncSuspendido=true;
+  try{
+    const uidAnterior=localStorage.getItem(UK);
+    const locales=datosLocales();
+    if(uidAnterior&&uidAnterior!==user.uid){
+      // En un dispositivo compartido, nunca mezclar datos de otra cuenta.
+      try{localStorage.setItem("oido_respaldo_"+uidAnterior,JSON.stringify(locales));}catch(e){}
+      P={nombre:"",contactos:[],tema:"auto",fuente:"normal",motor:"auto",idioma:"es",listo:false};eventos=[];misSonidos=[];transcripcion=[];
+    }
+    const token=await user.getIdToken(true);
+    const r=await fetch("/api/datos",{headers:{Authorization:"Bearer "+token}});
+    const nube=await r.json().catch(()=>({}));if(!r.ok)throw new Error(nube.detail||"No se pudieron recuperar los datos de la nube.");
+    datosNubeCargados=true;
+    if(nube.existe){
+      const localesPertenecen=(!uidAnterior||uidAnterior===user.uid)&&hayDatosLocales();
+      P=Object.assign({nombre:"",contactos:[],tema:"auto",fuente:"normal",motor:"auto",idioma:"es",listo:false},nube.perfil||{});
+      if(localesPertenecen){
+        const lp=locales.perfil||{};
+        const perfilLocalTieneCambios=!!(lp.listo||lp.nombre||lp.contactos?.length||lp.tema!=="auto"||lp.fuente!=="normal"||lp.motor!=="auto"||lp.idioma!=="es");
+        if(perfilLocalTieneCambios)P=Object.assign({},P,lp);
+      }
+      P.contactos=unirListas(nube.perfil?.contactos||[],localesPertenecen?(locales.perfil?.contactos||[]):[]);
+      eventos=unirListas(nube.historial||[],localesPertenecen?locales.historial:[]).sort((a,b)=>(a.ts||0)-(b.ts||0)).slice(-200);
+      misSonidos=unirListas(nube.sonidos||[],localesPertenecen?locales.sonidos:[]);
+      transcripcion=unirListas(nube.transcripcion||[],localesPertenecen?locales.transcripcion:[]).slice(-500);
+    }else{
+      // Primera cuenta: migra la copia local completa antes de marcarla como sincronizada.
+      if(uidAnterior&&uidAnterior!==user.uid){P={nombre:"",contactos:[],tema:"auto",fuente:"normal",motor:"auto",idioma:"es",listo:false};eventos=[];misSonidos=[];transcripcion=[];}
+    }
+    guardar(PK,P);guardar(HK,eventos);guardar(MK,misSonidos);guardar(TK,transcripcion);
+    await sincronizarNube(true);
+    localStorage.setItem(UK,user.uid);
+    setEstadoNube("Sincronizado. Tus datos están guardados en este dispositivo y en la nube.");
+  }finally{syncSuspendido=false;}
+}
+function setEstadoNube(texto,alerta=false){
+  let el=$("#estadoNube");if(!el&&$("#app")){el=document.createElement("p");el.id="estadoNube";el.className="ayuda";el.setAttribute("role","status");$("#app").prepend(el);}
+  if(el){el.textContent=texto;el.style.color=alerta?"var(--peligro)":"var(--texto-secundario,inherit)";}
+}
+function programarSync(){
+  if(syncSuspendido||!usuarioFirebase||!datosNubeCargados)return;syncPendiente=true;clearTimeout(syncTimer);syncTimer=setTimeout(()=>sincronizarNube(false).catch(()=>{}),1200);
+}
+async function sincronizarNube(forzar=false){
+  if(!usuarioFirebase||!datosNubeCargados||syncEnCurso||(!syncPendiente&&!forzar))return;
+  syncEnCurso=true;syncPendiente=false;
+  try{
+    const token=await usuarioFirebase.getIdToken();
+    const r=await fetch("/api/datos",{method:"PUT",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},body:JSON.stringify(datosLocales())});
+    const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.detail||"No se pudo guardar en la nube.");
+    localStorage.setItem(UK,usuarioFirebase.uid);setEstadoNube("Todos tus datos están sincronizados.");
+  }catch(e){syncPendiente=true;setEstadoNube("Sin conexión con la nube. Tus datos siguen guardados localmente y se volverán a sincronizar.",true);throw e;}
+  finally{syncEnCurso=false;if(syncPendiente&&usuarioFirebase){clearTimeout(syncTimer);syncTimer=setTimeout(()=>sincronizarNube(false).catch(()=>{}),2500);}}
+}
+
 /* ---------- Conexión con el servidor ---------- */
 async function post(ruta,cuerpo){
   const h={"Content-Type":"application/json"},c=localStorage.getItem(CK);if(c)h["X-Access-Code"]=c;
+  if(!usuarioFirebase)throw new Error("Inicia sesión para usar esta función.");
+  h.Authorization="Bearer "+await usuarioFirebase.getIdToken();
   const r=await fetch(ruta,{method:"POST",headers:h,body:JSON.stringify(cuerpo)});
   const j=await r.json().catch(()=>({}));
-  if(r.status===401){localStorage.removeItem(CK);setTimeout(()=>location.reload(),1200);}
+  if(r.status===401)throw new Error(j.detail||"Tu sesión expiró. Cierra sesión e inicia nuevamente.");
   if(!r.ok)throw new Error(j.detail||("Error "+r.status));return j;
 }
 async function estado(){
@@ -227,7 +341,7 @@ function entrarApp(){
   $("#nombre").value=P.nombre;
   if($("#idiomaApp"))$("#idiomaApp").value=P.idioma||"es";
   if($("#idiomaApp"))$("#idiomaApp").onchange=()=>cambiarIdioma($("#idiomaApp").value);
-  pintarRecientes();pintarMios();irA("escuchar");estado();traducirInterfaz();
+  pintarRecientes();pintarMios();if($("#conv"))$("#conv").textContent=transcripcion.join("\n");irA("escuchar");estado();traducirInterfaz();
 }
 async function arrancar(){
   aplicarApariencia();
@@ -236,8 +350,7 @@ async function arrancar(){
     let ok=false;try{const r=await fetch("/api/acceso",{headers:{"X-Access-Code":localStorage.getItem(CK)||""}});ok=r.ok;}catch(e){}
     if(!ok){localStorage.removeItem(CK);return pantallaCodigo();}
   }
-  if(!P.listo)return iniciarIntro();
-  entrarApp();
+  await iniciarFirebase();
 }
 
 /* ---------- Pestañas y ajustes ---------- */
@@ -256,10 +369,12 @@ $("#mAlertas").onclick=()=>{modo="alertas";$("#mAlertas").setAttribute("aria-pre
 $("#mConv").onclick=()=>{modo="conv";$("#mAlertas").setAttribute("aria-pressed",false);$("#mConv").setAttribute("aria-pressed",true);$("#cardConv").hidden=false;};
 function mostrarCuota(){const n=Date.now();envios=envios.filter(t=>n-t<60000);$("#txtCuota").textContent="Gemini este minuto: "+envios.length;}
 setInterval(mostrarCuota,2000);mostrarCuota();setInterval(()=>{if(!$("#app").hidden)estado();},10000);
-$("#btnSalir").onclick=()=>{
-  if(!confirm("Se borrará tu perfil, contactos, historial y sonidos guardados de este celular. ¿Seguro?"))return;
-  [PK,CK,HK,MK].forEach(k=>localStorage.removeItem(k));location.reload();
+$("#btnSalir").onclick=async()=>{
+  if(!firebaseAuth||!usuarioFirebase)return;
+  try{if(syncPendiente)await sincronizarNube(true);await firebaseApi.signOut(firebaseAuth);}
+  catch(e){if(!confirm("No se pudo confirmar la sincronización. Tus datos seguirán en este dispositivo. ¿Quieres cerrar sesión de todas formas?"))return;await firebaseApi.signOut(firebaseAuth);}
 };
+const btnSalirTexto=$("#btnSalir");if(btnSalirTexto)btnSalirTexto.textContent="Cerrar sesión (conservar mis datos)";
 $("#btnRepetirIntro").onclick=()=>{P.listo=false;iniciarIntro();};
 
 /* ---------- Audio y medidas ---------- */
@@ -392,7 +507,7 @@ async function terminarCaptura(c){
       if(motor==="gemma")throw new Error("Gemma no puede transcribir audio. Elige «Gemma primero» o «Solo Gemini» en Perfil.");
       envios.push(Date.now());mostrarCuota();
       const r=await post("/api/transcribir",{audio_b64:aWav(clip),nombre});
-      if(r.texto){transcripcion.push(r.texto);$("#conv").textContent=transcripcion.join("\n");$("#conv").scrollTop=1e6;}
+      if(r.texto){transcripcion.push(r.texto);if(transcripcion.length>500)transcripcion=transcripcion.slice(-500);guardar(TK,transcripcion);$("#conv").textContent=transcripcion.join("\n");$("#conv").scrollTop=1e6;}
     }else{
       const {vec,medidas}=medir(clip),mio=motor!=="gemini"?buscarMio(vec):null;
       if(mio){const r={sonido:mio.nombre,categoria:mio.cat,importante:true,mensaje:"Reconocido de tus sonidos",motor:"local",confianza:"media"};registrar(r);alertar(r);}
@@ -549,7 +664,7 @@ $("#btnResumir").onclick=async()=>{
   try{const r=await post("/api/resumir",{texto:transcripcion.join("\n"),motor:P.motor});box.textContent=r.resumen+"\n("+(ETQ[r.motor]||r.motor)+")";}
   catch(e){box.textContent=e.message;}
 };
-$("#btnLimpiar").onclick=()=>{transcripcion=[];$("#conv").textContent="";$("#resumen").hidden=true;};
+$("#btnLimpiar").onclick=()=>{if(!confirm("¿Borrar la transcripción guardada de esta cuenta y de este dispositivo?"))return;transcripcion=[];guardar(TK,transcripcion);$("#conv").textContent="";$("#resumen").hidden=true;};
 async function preguntar(){
   const q=$("#pregunta").value.trim();if(!q)return;
   const chat=$("#chat");chat.querySelector(".ayuda")?.remove();$("#pregunta").value="";
