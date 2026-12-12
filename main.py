@@ -6,6 +6,7 @@ Gemini analiza el audio cuando corresponde.
 """
 import base64
 import json
+import hashlib
 import os
 import re
 import time
@@ -14,6 +15,8 @@ from pathlib import Path
 from typing import Optional
 
 import httpx
+import firebase_admin
+from firebase_admin import auth as firebase_auth, credentials, firestore
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -39,6 +42,105 @@ OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "google/gemma-3-4b-it:free")
 LIMITE_POR_MIN = int(os.getenv("LIMITE_POR_MIN", "12"))
 _llamadas = deque()
 _intentos = deque()
+_firebase_app = None
+
+
+def _firebase():
+    """Inicializa Firebase Admin usando una credencial privada guardada en Render."""
+    global _firebase_app
+    if _firebase_app is not None:
+        return _firebase_app
+    raw = os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON", "").strip()
+    if not raw:
+        raise HTTPException(503, "Firebase Admin no está configurado en el servidor.")
+    try:
+        datos = json.loads(raw)
+        try:
+            _firebase_app = firebase_admin.get_app()
+        except ValueError:
+            cred = credentials.Certificate(datos)
+            _firebase_app = firebase_admin.initialize_app(cred)
+        return _firebase_app
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "No se pudo inicializar Firebase. Revisa la credencial privada en Render.")
+
+
+def exigir_usuario(authorization: str = Header(default="")):
+    """Verifica el token de Firebase y devuelve el UID autenticado."""
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(401, "Inicia sesión para continuar.")
+    token = authorization[7:].strip()
+    if not token:
+        raise HTTPException(401, "La sesión no es válida. Inicia sesión nuevamente.")
+    try:
+        _firebase()
+        claims = firebase_auth.verify_id_token(token, check_revoked=True)
+        uid = claims.get("uid")
+        if not uid:
+            raise HTTPException(401, "No se pudo identificar la cuenta.")
+        return uid
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(401, "La sesión expiró o no es válida. Inicia sesión nuevamente.")
+
+
+def _db():
+    _firebase()
+    return firestore.client()
+
+
+def _id_elemento(item):
+    """ID determinista para que repetir una sincronización no duplique registros."""
+    bruto = json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(bruto.encode("utf-8")).hexdigest()
+
+
+def _leer_lista(usuario, nombre):
+    """Lee el formato antiguo y el formato escalable por documentos individuales."""
+    salida = []
+    legado = usuario.collection("datos").document(nombre).get()
+    if legado.exists:
+        items = (legado.to_dict() or {}).get("items", [])
+        if isinstance(items, list):
+            salida.extend(items)
+    refs = usuario.collection("datos").document(nombre).collection("items")
+    for doc in refs.stream():
+        contenido = (doc.to_dict() or {}).get("contenido")
+        if contenido is not None:
+            salida.append(contenido)
+    unicos = {}
+    for item in salida:
+        unicos[_id_elemento(item)] = item
+    return list(unicos.values())
+
+
+def _fusionar_lista(usuario, nombre, elementos):
+    """Guarda cada elemento por separado; evita el límite de 1 MiB por documento."""
+    base = usuario.collection("datos").document(nombre)
+    refs = base.collection("items")
+    pendientes = {}
+    # Migra también registros que ya estuvieran en el documento antiguo.
+    legado = base.get()
+    if legado.exists:
+        antiguos = (legado.to_dict() or {}).get("items", [])
+        if isinstance(antiguos, list):
+            for item in antiguos:
+                pendientes[_id_elemento(item)] = item
+    for item in elementos:
+        pendientes[_id_elemento(item)] = item
+    operaciones = list(pendientes.items())
+    for inicio in range(0, len(operaciones), 400):
+        lote = _db().batch()
+        for doc_id, item in operaciones[inicio:inicio + 400]:
+            bruto = json.dumps(item, ensure_ascii=False, default=str).encode("utf-8")
+            if len(bruto) > 700_000:
+                raise HTTPException(413, "Uno de tus registros es demasiado grande para guardarlo en la nube.")
+            lote.set(refs.document(doc_id), {"contenido": item})
+        lote.commit()
+    return len(operaciones)
 
 
 def _codigo():
@@ -133,6 +235,13 @@ class Pregunta(BaseModel):
     eventos: list = Field(default_factory=list)
     conversacion: str = ""
     motor: str = "auto"
+
+
+class DatosNube(BaseModel):
+    perfil: dict = Field(default_factory=dict)
+    historial: list = Field(default_factory=list)
+    sonidos: list = Field(default_factory=list)
+    transcripcion: list = Field(default_factory=list)
 
 
 def _limpiar_json(texto):
@@ -295,7 +404,7 @@ def acceso():
     return {"ok": True}
 
 
-@app.post("/api/analizar", dependencies=[Depends(exigir_codigo)])
+@app.post("/api/analizar", dependencies=[Depends(exigir_codigo), Depends(exigir_usuario)])
 def analizar(clip: Clip):
     nombre = clip.nombre.strip()[:40] or "(no indicado)"
     medidas = json.dumps(clip.medidas or {}, ensure_ascii=False)[:800]
@@ -337,7 +446,7 @@ def analizar(clip: Clip):
         return rg
 
 
-@app.post("/api/ver", dependencies=[Depends(exigir_codigo)])
+@app.post("/api/ver", dependencies=[Depends(exigir_codigo), Depends(exigir_usuario)])
 def ver(f: Foto):
     img = _validar_imagen(f.imagen_b64)
     pregunta = f"La persona pregunta: {f.pregunta.strip()[:200]}" if f.pregunta.strip() else ""
@@ -350,14 +459,14 @@ def ver(f: Foto):
             "alerta": bool(r.get("alerta")), "motor": motor}
 
 
-@app.post("/api/transcribir", dependencies=[Depends(exigir_codigo)])
+@app.post("/api/transcribir", dependencies=[Depends(exigir_codigo), Depends(exigir_usuario)])
 def transcribir(clip: Clip):
     # Gemma no oye audio: la transcripción es solo de Gemini.
     r = _gemini([{"text": PROMPT_TRANSCRIBIR}, _parte_audio(clip)])
     return {"texto": str(r.get("texto", "")).strip(), "motor": "gemini"}
 
 
-@app.post("/api/resumir", dependencies=[Depends(exigir_codigo)])
+@app.post("/api/resumir", dependencies=[Depends(exigir_codigo), Depends(exigir_usuario)])
 def resumir(t: Texto):
     if len(t.texto.strip()) < 20:
         raise HTTPException(400, "Aún hay muy poco texto para resumir.")
@@ -366,7 +475,7 @@ def resumir(t: Texto):
     return {"resumen": str(r.get("resumen", "")).strip(), "motor": motor}
 
 
-@app.post("/api/preguntar", dependencies=[Depends(exigir_codigo)])
+@app.post("/api/preguntar", dependencies=[Depends(exigir_codigo), Depends(exigir_usuario)])
 def preguntar(q: Pregunta):
     if not q.pregunta.strip():
         raise HTTPException(400, "Escribe una pregunta.")
@@ -378,7 +487,7 @@ def preguntar(q: Pregunta):
     return {"respuesta": str(r.get("respuesta", "")).strip(), "motor": motor}
 
 
-@app.post("/api/informe", dependencies=[Depends(exigir_codigo)])
+@app.post("/api/informe", dependencies=[Depends(exigir_codigo), Depends(exigir_usuario)])
 def informe(i: Informe):
     if len(i.eventos) < 2:
         raise HTTPException(400, "Aún hay pocos sonidos registrados para un informe.")
@@ -388,6 +497,52 @@ def informe(i: Informe):
     dest = [str(x)[:140] for x in dest][:3] if isinstance(dest, list) else []
     return {"resumen": str(r.get("resumen", "")).strip(), "destacados": dest,
             "patron": str(r.get("patron", "") or "").strip(), "motor": motor}
+
+
+@app.get("/api/datos")
+def obtener_datos(uid: str = Depends(exigir_usuario)):
+    """Devuelve únicamente los datos pertenecientes a la cuenta autenticada."""
+    db = _db()
+    usuario = db.collection("usuarios").document(uid)
+    perfil_doc = usuario.get()
+    perfil = (perfil_doc.to_dict() or {}).get("perfil", {}) if perfil_doc.exists else {}
+    historial = _leer_lista(usuario, "historial")
+    sonidos = _leer_lista(usuario, "sonidos")
+    transcripcion = _leer_lista(usuario, "transcripcion")
+    # Mantiene el orden cronológico del historial y de la transcripción.
+    historial.sort(key=lambda x: int(x.get("ts", 0) or 0))
+    return {"existe": bool(perfil_doc.exists or historial or sonidos or transcripcion),
+            "perfil": perfil, "historial": historial, "sonidos": sonidos,
+            "transcripcion": transcripcion}
+
+
+@app.put("/api/datos")
+def guardar_datos(datos: DatosNube, uid: str = Depends(exigir_usuario)):
+    """Sincroniza los datos del usuario; nunca borra datos locales del navegador."""
+    permitidos = {"nombre", "contactos", "tema", "fuente", "motor", "idioma", "listo"}
+    perfil = {k: v for k, v in datos.perfil.items() if k in permitidos}
+    if len(datos.historial) > 5000 or len(datos.sonidos) > 1000 or len(datos.transcripcion) > 5000:
+        raise HTTPException(413, "Hay demasiados datos para sincronizar en una sola operación.")
+    for coleccion in (datos.historial, datos.sonidos):
+        if any(not isinstance(item, dict) for item in coleccion):
+            raise HTTPException(400, "El formato de los datos no es válido.")
+    if any(not isinstance(item, str) or len(item) > 12000 for item in datos.transcripcion):
+        raise HTTPException(400, "El formato de la transcripción no es válido.")
+    paquete = {"perfil": perfil, "historial": datos.historial,
+               "sonidos": datos.sonidos, "transcripcion": datos.transcripcion}
+    tamano = len(json.dumps(paquete, ensure_ascii=False, default=str).encode("utf-8"))
+    if tamano > 4_000_000:
+        raise HTTPException(413, "La sincronización es demasiado grande. Tus datos siguen en este dispositivo; vuelve a intentarlo con una conexión estable.")
+    db = _db()
+    usuario = db.collection("usuarios").document(uid)
+    usuario.set({"perfil": perfil, "actualizado": firestore.SERVER_TIMESTAMP}, merge=True)
+    # Cada elemento se guarda en un documento independiente. La fusión es
+    # idempotente y no elimina registros que otro dispositivo haya sincronizado.
+    _fusionar_lista(usuario, "historial", datos.historial)
+    _fusionar_lista(usuario, "sonidos", datos.sonidos)
+    _fusionar_lista(usuario, "transcripcion", datos.transcripcion)
+    return {"ok": True, "guardados": {"historial": len(datos.historial),
+            "sonidos": len(datos.sonidos), "transcripcion": len(datos.transcripcion)}}
 
 
 @app.get("/manifest.json")
