@@ -5,7 +5,6 @@ Aplicación web/PWA de accesibilidad auditiva. Convierte sonidos relevantes del 
 ## Arquitectura de esta versión
 
 - **Frontend:** HTML, CSS y JavaScript en `static/`.
-- **Backend:** FastAPI (`main.py`).
 - **Gemma:** API remota de OpenRouter. El usuario final no necesita instalar Ollama.
 - **Gemini:** API de Google para analizar audio y transcribir voz.
 - **Despliegue previsto:** Render conectado al repositorio GitHub.
